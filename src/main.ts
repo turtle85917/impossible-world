@@ -4,7 +4,8 @@ import {createCharacter} from "./character";
 import {bindInput, type HudAction, type SlideAxis} from "./input";
 import {canProjectIllusion, findRoute, getIllusionAlignment, getShiftedIllusionLink} from "./navigation";
 import {createStageScene} from "./scene";
-import {getTilePosition, isDocked, levelOne, tutorialStage, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition, type StageDefinition} from "./stage";
+import {levels, type Level} from "./levels";
+import {getTilePosition, isDocked, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition} from "./stage";
 import {Walker} from "./walk";
 import {createHud, tutorialSteps, type ScreenPoint, type TutorialCue} from "./tutorial";
 import "./style.css";
@@ -15,6 +16,7 @@ const announcement = document.querySelector<HTMLElement>("#tutorial-announcement
 const hud = createHud(document.querySelector<HTMLCanvasElement>("#hud")!);
 const soundPreference = "foldline.sound";
 const tutorialCompletion = "foldline.tutorial.v1";
+const unlockedPreference = "foldline.unlocked.v2";
 const audio = createAudio();
 let soundLive = false;
 let soundEnabled = readPreference(soundPreference) !== "off";
@@ -54,9 +56,10 @@ function makeRenderer():WebGLRenderer|undefined{
   }
 }
 
-function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void):()=>void{
-  const tutorial = stage === tutorialStage;
-  const stageName = tutorial ? "튜토리얼" : "1단계 · 회전 정원";
+function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?:string):()=>void{
+  const stage = level.stage;
+  const tutorial = level.id === "tutorial";
+  const stageName = level.name;
   const {scene, surfaces, rotatorHandles, setFeedback, setSliderOffset, setRotatorAngle, update, exit} = createStageScene(stage);
   const character = createCharacter();
   const listeners = new AbortController();
@@ -69,7 +72,7 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
   const canvas = renderer.domElement;
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", stageName + " 게임판");
-  canvas.dataset.stage = tutorial ? "tutorial" : "level-one";
+  canvas.dataset.stage = level.id;
   canvas.setAttribute("aria-describedby", "keyboard-help");
   viewport.append(canvas);
   renderer.setClearColor(0, 0);
@@ -233,8 +236,8 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
   }
 
   function beginSlide(x:number, y:number):boolean{
-    if(!tutorial) return rotatorAt(x, y) !== undefined;
-    const control = slideTarget();
+    if(!tutorial && rotatorAt(x, y)) return true;
+    const control = tutorial ? slideTarget() : sliderControls.get(tileAt(x, y) ?? "");
     if(!control || !hitsTile(x, y, control.slider.tile)) return false;
     if(walker.walking || complete) return true;
     const axis = projectSlideAxis(control);
@@ -265,7 +268,9 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
   }
 
   function nudge(axis:SlideAxis, direction:number):void{
-    const control = slideTarget();
+    const control = tutorial ? slideTarget() : [...sliderControls.values()].filter(({axis: candidate}):boolean => candidate === axis)
+      .sort((a, b):number => new Vector3(...getTilePosition(stage, a.slider.tile, offsets)).distanceToSquared(walker.position) -
+        new Vector3(...getTilePosition(stage, b.slider.tile, offsets)).distanceToSquared(walker.position))[0];
     if(!control || control.axis !== axis || grabbed || walker.walking || complete) return;
     control.target = direction > 0 ? 0 : control.slider.distance;
     message.textContent = "";
@@ -432,7 +437,7 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
     }else if(action === "reset"){
       reset();
     }else if(complete){
-      if(tutorial) nextLevel();
+      if(nextName) nextLevel();
       else reset();
     }
   }
@@ -471,7 +476,9 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
       targetYaw -= pixels * 0.004;
     },
     stopRotating():void{
-      const turn = tutorial ? turnTarget() : stage.illusionLinks[0];
+      const turn = tutorial ? turnTarget() : stage.illusionLinks.reduce<IllusionLink|undefined>((nearest, link):IllusionLink =>
+        !nearest || Math.abs(MathUtils.euclideanModulo(link.yaw - targetYaw + Math.PI, Math.PI * 2) - Math.PI) <
+        Math.abs(MathUtils.euclideanModulo(nearest.yaw - targetYaw + Math.PI, Math.PI * 2) - Math.PI) ? link : nearest, undefined);
       if(!turn) return;
       const correction = MathUtils.euclideanModulo(turn.yaw - targetYaw + Math.PI, Math.PI * 2) - Math.PI;
       if(Math.abs(correction) < 0.036) targetYaw += correction;
@@ -489,7 +496,8 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
     hover(x, y):void{
       if(walker.walking || complete) return;
       if(!tutorial){
-        setHover(tileAt(x, y));
+        const id = tileAt(x, y);
+        setHover(id, sliderControls.get(id ?? ""));
         canvas.classList.toggle("is-hovering", !!controlAt(x, y) || !!rotatorAt(x, y) || hovered !== null);
         return;
       }
@@ -505,7 +513,7 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
   observer.observe(viewport);
   resize();
   frameCamera();
-  announcement.textContent = tutorial ? stageName + ". " + tutorialSteps[step].text : stageName + ". 다이얼을 눌러 회랑을 오른쪽으로 돌리세요.";
+  announcement.textContent = tutorial ? stageName + ". " + tutorialSteps[step].text : stageName;
   canvas.focus({preventScroll: true});
 
   let previousTime = performance.now();
@@ -551,7 +559,8 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
         character.root.visible = false;
         complete = true;
         if(tutorial) savePreference(tutorialCompletion, "complete");
-        announcement.textContent = tutorial ? "튜토리얼 완료. Enter 키로 1단계를 시작하세요." : "1단계 완료. Enter 키로 다시 시작하세요.";
+        savePreference(unlockedPreference, String(Math.max(levels.findIndex(({id}):boolean => id === level.id) + 1, Number(readPreference(unlockedPreference)) || 0)));
+        announcement.textContent = stageName + " 완료. Enter 키로 " + (nextName ? nextName + " 시작" : "다시 시작") + "하세요.";
         audio.effect("complete");
       }
     }
@@ -566,11 +575,12 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
     if(message.textContent && now > messageUntil) message.textContent = "";
     const cue = tutorial && !isBusy() && !complete ? makeCue() : undefined;
     const instruction = !tutorial && !isBusy() && !complete ?
-      (connected.length ? "이어진 회랑을 따라 문으로 가세요." :
+      (level.id === "level-two" ? connected.length ? "이어진 회랑을 따라 문으로 가세요." :
         stage.illusionLinks.some((link):boolean => canProjectIllusion(stage, link, offsets)) ? "시점을 돌려 두 길의 끝을 맞추세요." :
-          "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요.") : undefined;
+          "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요." :
+        connected.length ? "이어진 발판을 따라 이동하세요." : "발판을 밀고 사다리를 이용해 길의 끝을 맞추세요.") : undefined;
     hud.draw({cue, complete, message: message.textContent, muted: !soundEnabled, time: now - cueStarted, reducedMotion: reducedMotion.matches,
-      stageName, resetDisabled: tutorial || isBusy(), nextLevel: tutorial, instruction});
+      stageName, resetDisabled: tutorial || isBusy(), nextLevel: nextName, completionName: stageName, instruction});
 
     setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null);
     update(now / 1000, complete);
@@ -608,9 +618,9 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
 const renderer = makeRenderer();
 if(renderer){
   let unmount:()=>void;
-  function loadLevel(stage:StageDefinition):void{
+  function loadLevel(index:number):void{
     unmount?.();
-    unmount = play(renderer!, stage, ():void => loadLevel(levelOne));
+    unmount = play(renderer!, levels[index], ():void => loadLevel(index + 1), levels[index + 1]?.name);
   }
-  loadLevel(readPreference(tutorialCompletion) === "complete" ? levelOne : tutorialStage);
+  loadLevel(readPreference(tutorialCompletion) === "complete" ? Math.min(levels.length - 1, Math.max(1, Number(readPreference(unlockedPreference)) || 1)) : 0);
 }

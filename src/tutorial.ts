@@ -28,7 +28,8 @@ interface HudState{
   reducedMotion?:boolean;
   stageName?:string;
   resetDisabled?:boolean;
-  nextLevel?:boolean;
+  nextLevel?:string;
+  completionName?:string;
   instruction?:string;
 }
 
@@ -93,7 +94,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     const dark = action === "continue";
     ctx.globalAlpha = disabled ? 0.5 : 1;
     panel(x, y, w, h, dark ? "#493b64" : "#fffdf6ee");
-    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", dark ? "700 14px system-ui" : "700 25px system-ui");
+    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", dark ? "700 14px system-ui" : "700 25px system-ui", w - 12);
     ctx.globalAlpha = 1;
   }
 
@@ -170,7 +171,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     label(text, width / 2, y + 38, "#362c42", "700 13px system-ui", w - 24);
   }
 
-  function draw({cue, complete, message, muted, time = 0, reducedMotion = false, stageName, resetDisabled, nextLevel, instruction}:HudState):void{
+  function draw({cue, complete, message, muted, time = 0, reducedMotion = false, stageName, resetDisabled, nextLevel, completionName, instruction}:HudState):void{
     ctx.clearRect(0, 0, width, height);
     const safeBottom = parseFloat(getComputedStyle(canvas).paddingBottom) || 14;
     if(cue) drawCue(cue, time, reducedMotion, safeBottom);
@@ -188,9 +189,9 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       const w = Math.min(280, width - 32);
       panel(0, 0, width, height, "rgba(21, 15, 33, 0.36)", 0);
       panel((width - w) / 2, height / 2 - 92, w, 184, "#fffaf1");
-      label(nextLevel ? "튜토리얼 완료" : "1단계 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui");
+      label((completionName ?? stageName ?? "스테이지") + " 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui");
       label("여행자가 문에 도착했어요.", width / 2, height / 2 - 18, "#665776", "600 13px system-ui");
-      button("continue", nextLevel ? "1단계 시작" : "다시 하기");
+      button("continue", nextLevel ? nextLevel + " 시작" : "다시 하기");
     }
     button("sound", muted ? "♪̸" : '♪');
     button("reset", '↺', resetDisabled);
