@@ -1,10 +1,12 @@
 import {Light, MathUtils, Mesh, OrthographicCamera, Raycaster, Vector2, Vector3, WebGLRenderer} from "three";
-import {createAudio} from "./audio";
+import {createAudio, type AudioVolumes} from "./audio";
 import {createCharacter} from "./character";
 import {bindInput, type HudAction, type SlideAxis} from "./input";
 import {canProjectIllusion, findRoute, getIllusionAlignment, getShiftedIllusionLink} from "./navigation";
 import {createStageScene} from "./scene";
-import {levels, type Level} from "./levels";
+import {levels, playableCount, type Level} from "./levels";
+import {showSelection} from "./selection";
+import {createSettings} from "./settings";
 import {getTilePosition, isDocked, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition} from "./stage";
 import {Walker} from "./walk";
 import {createHud, tutorialSteps, type ScreenPoint, type TutorialCue} from "./tutorial";
@@ -14,12 +16,29 @@ const viewport = document.querySelector<HTMLElement>("#viewport")!;
 const message = document.querySelector<HTMLElement>("#stage-message")!;
 const announcement = document.querySelector<HTMLElement>("#tutorial-announcement")!;
 const hud = createHud(document.querySelector<HTMLCanvasElement>("#hud")!);
-const soundPreference = "foldline.sound";
+const volumePreference = "foldline.volume.v1";
 const tutorialCompletion = "foldline.tutorial.v1";
 const unlockedPreference = "foldline.unlocked.v2";
 const audio = createAudio();
-let soundLive = false;
-let soundEnabled = readPreference(soundPreference) !== "off";
+function volume(value:unknown, fallback:number):number{
+  return typeof value === "number" && Number.isFinite(value) ? MathUtils.clamp(value, 0, 1) : fallback;
+}
+let volumes:AudioVolumes;
+try {
+  const saved = JSON.parse(readPreference(volumePreference) ?? "null");
+  volumes = {master: volume(saved?.master, readPreference("foldline.sound") === "off" ? 0 : 1), bgm: volume(saved?.bgm, 1), sfx: volume(saved?.sfx, 1)};
+} catch {
+  volumes = {master: 1, bgm: 1, sfx: 1};
+}
+audio.setVolumes(volumes);
+function playEffect(name:"button"|"locked"):void{
+  void audio.enable().then(():void => audio.effect(name));
+}
+const settings = createSettings(volumes, (next):void => {
+  volumes = next;
+  audio.setVolumes(next);
+  savePreference(volumePreference, JSON.stringify(next));
+}, ():void => playEffect("button"));
 
 function readPreference(key:string):string|null{
   try {
@@ -56,8 +75,9 @@ function makeRenderer():WebGLRenderer|undefined{
   }
 }
 
-function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?:string):()=>void{
-  const stage = level.stage;
+function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
+  const stage = level.stage!;
+  audio.setTheme(level.theme);
   const tutorial = level.id === "tutorial";
   const stageName = level.name;
   const {scene, surfaces, rotatorHandles, setFeedback, setSliderOffset, setRotatorAngle, update, exit} = createStageScene(stage);
@@ -73,6 +93,7 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", stageName + " 게임판");
   canvas.dataset.stage = level.id;
+  viewport.parentElement!.dataset.theme = level.theme;
   canvas.setAttribute("aria-describedby", "keyboard-help");
   viewport.append(canvas);
   renderer.setClearColor(0, 0);
@@ -134,6 +155,7 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
   const enterDuration = 0.89;
   let step = 0;
   let cueStarted = 0;
+  const stageStarted = performance.now();
   function frameCamera():void{
     const radius = 24;
     const ring = radius * Math.cos(stage.camera.elevation);
@@ -335,7 +357,7 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
 
   function controlAt(x:number, y:number):HudAction|undefined{
     const rect = canvas.getBoundingClientRect();
-    return hud.controlAt(x - rect.left, y - rect.top, complete);
+    return hud.controlAt(x - rect.left, y - rect.top, complete, true);
   }
 
   function goTo(id:string|null):void{
@@ -420,36 +442,32 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
   }
 
   async function startSound():Promise<void>{
-    if(!soundEnabled || soundLive) return;
-    soundLive = await audio.enable() && soundEnabled;
+    await audio.enable();
   }
 
   function activateControl(action:HudAction):void{
-    if(action === "sound"){
-      soundEnabled = !soundEnabled;
-      if(soundEnabled) void startSound();
-      else {
-        soundLive = false;
-        audio.mute();
-      }
-      savePreference(soundPreference, soundEnabled ? "on" : "off");
-      announcement.textContent = soundEnabled ? "소리 켜짐" : "음소거";
+    if(action === "settings"){
+      settings.open(canvas);
+    }else if(action === "levels"){
+      playEffect("button");
+      if(!isBusy()) onSelect();
     }else if(action === "reset"){
+      playEffect("button");
       reset();
     }else if(complete){
-      if(nextName) nextLevel();
-      else reset();
+      playEffect("button");
+      onSelect();
     }
   }
 
   document.addEventListener("pointerdown", (event):void => {
-    if(event.pointerType === "mouse" && controlAt(event.clientX, event.clientY) !== "sound") void startSound();
+    if(event.pointerType === "mouse") void startSound();
   }, options);
   document.addEventListener("pointerup", (event):void => {
-    if(event.pointerType !== "mouse" && controlAt(event.clientX, event.clientY) !== "sound") void startSound();
+    if(event.pointerType !== "mouse") void startSound();
   }, options);
-  document.addEventListener("keydown", (event):void => {
-    if(event.key.toLowerCase() !== 'm') void startSound();
+  document.addEventListener("keydown", ():void => {
+    void startSound();
   }, options);
 
   const cancelInput = bindInput(canvas, {
@@ -458,7 +476,7 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
     activateControl,
     shortcut(key):boolean{
       const normalized = key.toLowerCase();
-      if(normalized === 'm') activateControl("sound");
+      if(normalized === 'm') activateControl("settings");
       else if(normalized === 'r') activateControl("reset");
       else if(complete && (key === "Enter" || key === ' ')) activateControl("continue");
       else if(!tutorial && key === '1'){
@@ -559,8 +577,8 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
         character.root.visible = false;
         complete = true;
         if(tutorial) savePreference(tutorialCompletion, "complete");
-        savePreference(unlockedPreference, String(Math.max(levels.findIndex(({id}):boolean => id === level.id) + 1, Number(readPreference(unlockedPreference)) || 0)));
-        announcement.textContent = stageName + " 완료. Enter 키로 " + (nextName ? nextName + " 시작" : "다시 시작") + "하세요.";
+        savePreference(unlockedPreference, String(Math.min(levels.length - 1, Math.max(levels.findIndex(({id}):boolean => id === level.id) + 1, Number(readPreference(unlockedPreference)) || 0))));
+        announcement.textContent = stageName + " 완료. Enter 키로 레벨 선택 화면을 여세요.";
         audio.effect("complete");
       }
     }
@@ -579,8 +597,9 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
         stage.illusionLinks.some((link):boolean => canProjectIllusion(stage, link, offsets)) ? "시점을 돌려 두 길의 끝을 맞추세요." :
           "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요." :
         connected.length ? "이어진 발판을 따라 이동하세요." : "발판을 밀고 사다리를 이용해 길의 끝을 맞추세요.") : undefined;
-    hud.draw({cue, complete, message: message.textContent, muted: !soundEnabled, time: now - cueStarted, reducedMotion: reducedMotion.matches,
-      stageName, resetDisabled: tutorial || isBusy(), nextLevel: nextName, completionName: stageName, instruction});
+    hud.draw({cue, complete, message: message.textContent, time: now - cueStarted, reducedMotion: reducedMotion.matches,
+      stageName, resetDisabled: tutorial || isBusy(), completionName: stageName, instruction,
+      levelNumber: tutorial ? undefined : levels.indexOf(level), levelTitle: level.title, entryTime: now - stageStarted, levelsEnabled: true});
 
     setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null);
     update(now / 1000, complete);
@@ -618,9 +637,67 @@ function play(renderer:WebGLRenderer, level:Level, nextLevel:()=>void, nextName?
 const renderer = makeRenderer();
 if(renderer){
   let unmount:()=>void;
-  function loadLevel(index:number):void{
-    unmount?.();
-    unmount = play(renderer!, levels[index], ():void => loadLevel(index + 1), levels[index + 1]?.name);
+  const curtain = document.createElement("canvas");
+  curtain.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;z-index:2";
+  viewport.parentElement!.append(curtain);
+  const curtainContext = curtain.getContext("2d")!;
+  const reducedTransition = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let transitioning = false;
+  function paintCurtain(alpha:number):void{
+    const ratio = Math.min(devicePixelRatio || 1, 1.75);
+    const width = viewport.clientWidth;
+    const height = viewport.clientHeight;
+    if(curtain.width !== Math.round(width * ratio) || curtain.height !== Math.round(height * ratio)){
+      curtain.width = Math.round(width * ratio);
+      curtain.height = Math.round(height * ratio);
+      curtainContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+    }
+    curtainContext.clearRect(0, 0, width, height);
+    curtainContext.fillStyle = `rgba(0, 0, 0, ${alpha})`;
+    curtainContext.fillRect(0, 0, width, height);
   }
-  loadLevel(readPreference(tutorialCompletion) === "complete" ? Math.min(levels.length - 1, Math.max(1, Number(readPreference(unlockedPreference)) || 1)) : 0);
+  function fade(from:number, to:number, done:()=>void):void{
+    const started = performance.now();
+    const duration = reducedTransition.matches ? 0 : 460;
+    function frame(now:number):void{
+      const progress = duration ? Math.min(1, (now - started) / duration) : 1;
+      paintCurtain(from + (to - from) * MathUtils.smoothstep(progress, 0, 1));
+      if(progress < 1) requestAnimationFrame(frame);
+      else done();
+    }
+    requestAnimationFrame(frame);
+  }
+  function reveal():void{
+    transitioning = true;
+    curtain.style.display = "block";
+    curtain.style.pointerEvents = "auto";
+    paintCurtain(1);
+    fade(1, 0, ():void => {
+      curtain.style.display = "none";
+      curtain.style.pointerEvents = "none";
+      transitioning = false;
+    });
+  }
+  function fadeTo(next:()=>void):void{
+    if(transitioning) return;
+    transitioning = true;
+    curtain.style.display = "block";
+    curtain.style.pointerEvents = "auto";
+    fade(0, 1, ():void => {next(); reveal();});
+  }
+  function loadLevel(index:number):void{
+    if(!levels[index]?.stage) return;
+    unmount?.();
+    unmount = play(renderer!, levels[index], ():void => fadeTo(showMenu));
+  }
+  function showMenu():void{
+    unmount?.();
+    audio.setTheme("selection");
+    renderer!.domElement.dataset.stage = "selection";
+    viewport.append(renderer!.domElement);
+    viewport.parentElement!.dataset.theme = "selection";
+    unmount = showSelection(renderer!, document.querySelector<HTMLCanvasElement>("#hud")!, Math.min(playableCount, Math.max(1, Number(readPreference(unlockedPreference)) || 1)), (index):void => {loadLevel(index); reveal();}, ():void => fadeTo(():void => loadLevel(0)), ():void => {void audio.enable();}, ():void => {void audio.enable().then(():void => audio.effect("select"));}, ():void => settings.open(renderer!.domElement), ():void => playEffect("locked"), ():void => playEffect("button"));
+  }
+  if(readPreference(tutorialCompletion) === "complete") showMenu();
+  else loadLevel(0);
 }

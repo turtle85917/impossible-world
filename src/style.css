@@ -42,6 +42,22 @@ button:focus-visible, canvas:focus-visible{
   background: radial-gradient(ellipse at 48% 42%, #fffaee 0%, #f3e9e9 51%, #e7dfee 100%);
 }
 
+.stage[data-theme="selection"]{
+  background: radial-gradient(ellipse at 50% 42%, #273747 0%, #141b2c 72%, #0d1320 100%);
+}
+
+.stage[data-theme="middle"]{
+  background: radial-gradient(ellipse at 48% 42%, #eef1dc 0%, #c9dccb 54%, #a8bdc0 100%);
+}
+
+.stage[data-theme="late"]{
+  background: radial-gradient(ellipse at 48% 42%, #dbd6ee 0%, #aaa8cc 56%, #777f9e 100%);
+}
+
+.stage[data-theme="finale"]{
+  background: radial-gradient(ellipse at 48% 42%, #d9c4be 0%, #8e7996 55%, #4a526a 100%);
+}
+
 .stage::before{
   content: "";
   position: absolute;

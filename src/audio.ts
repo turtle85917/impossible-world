@@ -1,13 +1,22 @@
-type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete"|"tutorial"|"door";
+import type {LevelTheme} from "./levels";
+
+type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete"|"tutorial"|"door"|"select"|"button"|"locked";
+export interface AudioVolumes{master:number; bgm:number; sfx:number;}
+export type MusicTheme = "selection"|LevelTheme;
 type SoundNote = readonly [midi:number, duration:number, volume:number, delay?:number, waveform?:OscillatorType];
 
 interface GameAudio{
   enable():Promise<boolean>;
   mute():void;
   effect(name:AudioEffect):void;
+  setTheme(theme:MusicTheme):void;
+  setVolumes(volumes:AudioVolumes):void;
 }
 
 const effects:Record<AudioEffect, readonly SoundNote[]> = {
+  select: [[64, 0.22, 0.046], [71, 0.31, 0.042, 0.09], [76, 0.48, 0.034, 0.2]],
+  button: [[72, 0.11, 0.025]],
+  locked: [[49, 0.1, 0.046, 0, "triangle"], [46, 0.18, 0.037, 0.09, "triangle"]],
   tutorial: [[74, 0.15, 0.045], [81, 0.22, 0.038, 0.072]],
   door: [[48, 0.37, 0.045, 0, "triangle"], [60, 0.32, 0.023, 0.14]],
   pick: [[69, 0.13, 0.038]],
@@ -22,7 +31,7 @@ function frequency(midi:number):number{
   return 440 * 2 ** ((midi - 69) / 12);
 }
 
-function makeLoop(context:AudioContext):AudioBuffer{
+function makeLoop(context:AudioContext, theme:MusicTheme):AudioBuffer{
   const beat = 0.78;
   const rate = Math.min(context.sampleRate, 24_000);
   const buffer = context.createBuffer(1, Math.round(rate * 32 * beat), rate);
@@ -42,9 +51,10 @@ function makeLoop(context:AudioContext):AudioBuffer{
     }
   }
 
+  const shift = {selection: 2, start: 0, middle: -2, late: -5, finale: -7}[theme];
   const chords = [[45, 52, 57, 60], [41, 48, 55, 57], [48, 55, 59, 64], [43, 50, 57, 62]];
   for(let index = 0; index < chords.length; index++){
-    for(const midi of chords[index]) voice(index * 8, midi, 8.7 * beat, midi < 50 ? 0.016 : 0.008, true);
+    for(const midi of chords[index]) voice(index * 8, midi + shift, 8.7 * beat, midi < 50 ? 0.016 : 0.008, true);
   }
 
   const melody = [
@@ -54,8 +64,8 @@ function makeLoop(context:AudioContext):AudioBuffer{
     [24.75, 74], [26.25, 69], [28, 67], [30.5, 71],
   ];
   for(const [start, midi] of melody){
-    voice(start, midi, 1.68, 0.025, false);
-    voice(start + 0.54, midi, 1.52, 0.006, false);
+    voice(start, midi + shift, 1.68, 0.025, false);
+    voice(start + 0.54, midi + shift, 1.52, 0.006, false);
   }
   return buffer;
 }
@@ -65,6 +75,10 @@ export function createAudio():GameAudio{
   let loop:AudioBuffer|undefined;
   let playback:{music:AudioBufferSourceNode; output:GainNode}|undefined;
   let enabled = false;
+  let theme:MusicTheme = "start";
+  let volumes:AudioVolumes = {master: 1, bgm: 1, sfx: 1};
+  let masterGain:GainNode|undefined;
+  let effectGain:GainNode|undefined;
 
   function syncPlayback():void{
     if(!context) return;
@@ -85,8 +99,8 @@ export function createAudio():GameAudio{
 
     const output = context.createGain();
     output.gain.setValueAtTime(0, now);
-    output.gain.setTargetAtTime(0.8, now, 0.035);
-    output.connect(context.destination);
+    output.gain.setTargetAtTime(0.8 * volumes.bgm, now, 0.035);
+    output.connect(masterGain!);
 
     const music = context.createBufferSource();
     music.buffer = loop;
@@ -113,6 +127,12 @@ export function createAudio():GameAudio{
       if(!context || context.state === "closed"){
         context = new AudioContext();
         loop = undefined;
+        masterGain = context.createGain();
+        masterGain.gain.value = volumes.master;
+        masterGain.connect(context.destination);
+        effectGain = context.createGain();
+        effectGain.gain.value = volumes.sfx;
+        effectGain.connect(masterGain);
         context.addEventListener("statechange", syncPlayback);
         document.addEventListener("visibilitychange", handleVisibility);
       }
@@ -123,7 +143,7 @@ export function createAudio():GameAudio{
         return false;
       }
 
-      loop ??= makeLoop(context);
+      loop ??= makeLoop(context, theme);
       syncPlayback();
       return true;
     } catch {
@@ -137,8 +157,29 @@ export function createAudio():GameAudio{
     syncPlayback();
   }
 
+  function setVolumes(next:AudioVolumes):void{
+    volumes = next;
+    if(!context) return;
+    masterGain?.gain.setTargetAtTime(volumes.master, context.currentTime, 0.02);
+    effectGain?.gain.setTargetAtTime(volumes.sfx, context.currentTime, 0.02);
+    playback?.output.gain.setTargetAtTime(0.8 * volumes.bgm, context.currentTime, 0.02);
+  }
+
+  function setTheme(next:MusicTheme):void{
+    if(theme === next) return;
+    theme = next;
+    if(!context) return;
+    loop = makeLoop(context, theme);
+    if(playback){
+      playback.output.gain.setTargetAtTime(0, context.currentTime, 0.04);
+      playback.music.stop(context.currentTime + 0.18);
+      playback = undefined;
+    }
+    syncPlayback();
+  }
+
   function effect(name:AudioEffect):void{
-    if(!playback || context?.state !== "running" || document.hidden) return;
+    if(!enabled || !effectGain || context?.state !== "running" || document.hidden) return;
     const time = context.currentTime + 0.005;
     for(const [midi, duration, volume, delay = 0, waveform = "sine"] of effects[name]){
       const start = time + delay;
@@ -151,7 +192,7 @@ export function createAudio():GameAudio{
       envelope.gain.setValueAtTime(0.0001, start);
       envelope.gain.exponentialRampToValueAtTime(volume, start + Math.min(0.025, duration * 0.22));
       envelope.gain.exponentialRampToValueAtTime(0.0001, end);
-      oscillator.connect(envelope).connect(playback.output);
+      oscillator.connect(envelope).connect(effectGain);
       oscillator.onended = ():void => {
         oscillator.disconnect();
         envelope.disconnect();
@@ -161,5 +202,5 @@ export function createAudio():GameAudio{
     }
   }
 
-  return {enable, mute, effect};
+  return {enable, mute, effect, setTheme, setVolumes};
 }

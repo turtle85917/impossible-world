@@ -23,20 +23,22 @@ interface HudState{
   cue?:TutorialCue;
   complete?:boolean;
   message?:string;
-  muted?:boolean;
   time?:number;
   reducedMotion?:boolean;
   stageName?:string;
   resetDisabled?:boolean;
-  nextLevel?:string;
   completionName?:string;
   instruction?:string;
+  levelNumber?:number;
+  levelTitle?:string;
+  entryTime?:number;
+  levelsEnabled?:boolean;
 }
 
 interface Hud{
   resize(width:number, height:number, ratio:number):void;
   draw(state:HudState):void;
-  controlAt(x:number, y:number, complete:boolean):HudAction|undefined;
+  controlAt(x:number, y:number, complete:boolean, levelsEnabled:boolean):HudAction|undefined;
 }
 
 interface ButtonBounds{
@@ -77,12 +79,17 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
 
   function bounds(action:HudAction):ButtonBounds{
     if(action === "continue") return {x: (width - 150) / 2, y: height / 2 + 30, w: 150, h: 44};
+    if(action === "levels"){
+      const margin = Math.min(34, Math.max(14, width * 0.027));
+      return {x: width - margin - 204, y: margin, w: 94, h: 46};
+    }
     const margin = Math.min(34, Math.max(14, width * 0.027));
     return {x: width - margin - (action === "reset" ? 46 : 100), y: margin, w: 46, h: 46};
   }
 
-  function controlAt(x:number, y:number, complete:boolean):HudAction|undefined{
-    const actions:readonly HudAction[] = complete ? ["sound", "reset", "continue"] : ["sound", "reset"];
+  function controlAt(x:number, y:number, complete:boolean, levelsEnabled:boolean):HudAction|undefined{
+    const actions:HudAction[] = complete ? ["settings", "reset", "continue"] : ["settings", "reset"];
+    if(levelsEnabled) actions.push("levels");
     return actions.find((action):boolean => {
       const b = bounds(action);
       return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
@@ -94,8 +101,18 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     const dark = action === "continue";
     ctx.globalAlpha = disabled ? 0.5 : 1;
     panel(x, y, w, h, dark ? "#493b64" : "#fffdf6ee");
-    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", dark ? "700 14px system-ui" : "700 25px system-ui", w - 12);
+    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", action === "levels" ? "700 12px system-ui" : dark ? "700 14px system-ui" : "700 25px system-ui", w - 12);
     ctx.globalAlpha = 1;
+  }
+
+  function animatedLabel(value:string, y:number, gap:number):void{
+    const characters = [...value];
+    const widths = characters.map((character):number => ctx.measureText(character).width);
+    let x = (width - widths.reduce((sum, item):number => sum + item, 0) - gap * (widths.length - 1)) / 2;
+    for(let index = 0; index < widths.length; index++){
+      ctx.fillText(characters[index], x, y);
+      x += widths[index] + gap;
+    }
   }
 
   function drawCue(cue:TutorialCue, time:number, reduced:boolean, safeBottom:number):void{
@@ -171,13 +188,29 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     label(text, width / 2, y + 38, "#362c42", "700 13px system-ui", w - 24);
   }
 
-  function draw({cue, complete, message, muted, time = 0, reducedMotion = false, stageName, resetDisabled, nextLevel, completionName, instruction}:HudState):void{
+  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, resetDisabled, completionName, instruction, levelNumber, levelTitle, entryTime = 0, levelsEnabled}:HudState):void{
     ctx.clearRect(0, 0, width, height);
     const safeBottom = parseFloat(getComputedStyle(canvas).paddingBottom) || 14;
     if(cue) drawCue(cue, time, reducedMotion, safeBottom);
     if(stageName){
-      panel(14, 14, 112, 32, "#fffaf1ee", 9);
-      label(stageName, 70, 30, "#4c3e60", "700 12px system-ui", 98);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#4c3e60";
+      ctx.font = "700 13px system-ui";
+      ctx.fillText(stageName, 14, 27, Math.max(90, Math.min(240, (levelsEnabled ? bounds("levels").x : width - 14) - 22)));
+    }
+    if(levelNumber && !complete && entryTime < 3100){
+      const fade = reducedMotion ? 1 : Math.min(1, entryTime / 550, (3100 - entryTime) / 650);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, fade);
+      ctx.fillStyle = "#493850";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = "700 33px Georgia, serif";
+      animatedLabel("Level. " + levelNumber, Math.max(90, height * 0.13), reducedMotion ? 0 : 12 * (1 - Math.min(1, entryTime / 1100)));
+      ctx.font = "600 17px system-ui";
+      animatedLabel(levelTitle ?? "", Math.max(126, height * 0.13 + 36), reducedMotion ? 0 : 7 * (1 - Math.min(1, entryTime / 1100)));
+      ctx.restore();
     }
     if(instruction && !complete){
       const w = Math.min(380, width - 28);
@@ -189,12 +222,13 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       const w = Math.min(280, width - 32);
       panel(0, 0, width, height, "rgba(21, 15, 33, 0.36)", 0);
       panel((width - w) / 2, height / 2 - 92, w, 184, "#fffaf1");
-      label((completionName ?? stageName ?? "스테이지") + " 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui");
+      label((completionName ?? stageName ?? "스테이지") + " 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui", w - 20);
       label("여행자가 문에 도착했어요.", width / 2, height / 2 - 18, "#665776", "600 13px system-ui");
-      button("continue", nextLevel ? nextLevel + " 시작" : "다시 하기");
+      button("continue", "레벨 선택");
     }
-    button("sound", muted ? "♪̸" : '♪');
+    button("settings", "⚙");
     button("reset", '↺', resetDisabled);
+    if(levelsEnabled) button("levels", "레벨 선택");
   }
 
   return {resize, draw, controlAt};
