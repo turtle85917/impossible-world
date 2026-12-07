@@ -19,6 +19,14 @@ npm run build
 npm run preview
 ```
 
+## Vercel 배포
+
+1. Vercel 대시보드에서 **Add New → Project**를 선택하고 이 Git 저장소를 가져옵니다.
+2. `package.json`과 `vercel.json`이 있는 저장소 루트를 **Root Directory**로 선택합니다.
+3. **Deploy**를 누르면 잠금 파일에 따라 의존성을 설치하고, 타입 검사와 빌드로 생성된 `dist`를 정적 파일로 제공합니다.
+
+게임 로직은 브라우저에서 실행됩니다. `vercel.json`에 Vite 프레임워크, 설치·빌드 명령, 출력 경로를 지정했습니다.
+
 ## 스테이지 구성
 
 - `src/stage.ts`에는 발판의 월드 좌표, 실제 연결, 착시 연결의 두 변, 출발점과 목표점, 카메라 설정이 있습니다. 다른 퍼즐을 추가할 때 같은 `StageDefinition` 형식으로 새 데이터를 작성할 수 있습니다.
