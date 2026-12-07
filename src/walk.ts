@@ -1,13 +1,30 @@
 import {MathUtils, Vector3} from "three";
-import type {IllusionLink, StageDefinition} from "./stage";
+import {areEndpointsDocked, getShiftedIllusionLink} from "./navigation";
+import {getTilePosition, type IllusionLink, type StageDefinition} from "./stage";
+
+const WALK_SPEED = 3.05;
+const CLIMB_SPEED = 1.25;
+
+interface LadderStep{
+  entry:Vector3;
+  exit:Vector3;
+  entryEnd:number;
+  exitStart:number;
+  heading:number;
+}
 
 interface Step{
   tile:string;
   from:Vector3;
   to:Vector3;
   bridge?:{fromEdge:Vector3; toEdge:Vector3; depth:Vector3;};
+  ladder?:LadderStep;
   elapsed:number;
   duration:number;
+}
+
+function headingToward(from:Vector3, to:Vector3):number{
+  return Math.atan2(to.x - from.x, to.z - from.z);
 }
 
 export class Walker{
@@ -15,12 +32,10 @@ export class Walker{
   heading = Math.PI / 3;
   tile:string;
   private desiredHeading = this.heading;
-  private readonly tilePositions:Map<string, Vector3>;
   private remaining:string[] = [];
   private step?:Step;
 
   constructor(private readonly stage:StageDefinition){
-    this.tilePositions = new Map(stage.tiles.map(({id, position}):[string, Vector3] => [id, new Vector3(...position)]));
     this.tile = stage.start;
     this.reset();
   }
@@ -33,6 +48,19 @@ export class Walker{
     return !!this.step?.bridge;
   }
 
+  get climbing():boolean{
+    const step = this.step;
+    return !!step?.ladder && step.elapsed >= step.ladder.entryEnd && step.elapsed < step.ladder.exitStart;
+  }
+
+  get climbPhase():number{
+    const step = this.step;
+    if(!step?.ladder) return 0;
+    const {entry, exit, entryEnd, exitStart} = step.ladder;
+    const progress = MathUtils.clamp((step.elapsed - entryEnd) / (exitStart - entryEnd), 0, 1);
+    return entry.y < exit.y ? progress : 1 - progress;
+  }
+
   get route():readonly string[]{
     return this.step ? [this.step.tile, ...this.remaining] : this.remaining;
   }
@@ -41,24 +69,30 @@ export class Walker{
     this.remaining = route.slice(1);
   }
 
-  reset():void{
+  reset(offsets?:ReadonlyMap<string, number>):void{
     this.tile = this.stage.start;
-    this.position.copy(this.tilePositions.get(this.tile)!);
+    this.position.set(...getTilePosition(this.stage, this.tile, offsets));
     this.desiredHeading = this.heading = Math.PI / 3;
     this.remaining = [];
     this.step = undefined;
   }
 
-  advance(delta:number, activeLinks:readonly IllusionLink[]):"blocked"|undefined{
+  advance(delta:number, activeLinks:readonly IllusionLink[], offsets:ReadonlyMap<string, number>):"blocked"|undefined{
     const turn = MathUtils.euclideanModulo(this.desiredHeading - this.heading + Math.PI, Math.PI * 2) - Math.PI;
     this.heading += turn * (1 - Math.exp(-18 * delta));
+
+    if(!this.walking){
+      this.position.set(...getTilePosition(this.stage, this.tile, offsets));
+      return;
+    }
 
     while(delta > 0){
       if(!this.step){
         const next = this.remaining.shift();
         if(next === undefined) return;
-        if(!this.startStep(next, activeLinks)){
+        if(!this.startStep(next, activeLinks, offsets)){
           this.remaining = [];
+          this.position.set(...getTilePosition(this.stage, this.tile, offsets));
           return "blocked";
         }
       }
@@ -69,7 +103,9 @@ export class Walker{
       delta -= elapsed;
       const t = step.elapsed / step.duration;
 
-      if(step.bridge){
+      if(step.ladder){
+        this.moveOnLadder(step, step.ladder);
+      } else if(step.bridge){
         const {fromEdge, toEdge, depth} = step.bridge;
         const blend = MathUtils.smoothstep(t, 0.28, 0.72);
         // 겹쳐 보이는 변을 따라 걷는 동안 카메라 깊이도 연속적으로 옮긴다.
@@ -86,22 +122,52 @@ export class Walker{
     }
   }
 
-  private startStep(tile:string, activeLinks:readonly IllusionLink[]):boolean{
-    const from = this.tilePositions.get(this.tile)!;
-    const to = this.tilePositions.get(tile)!;
+  private startStep(tile:string, activeLinks:readonly IllusionLink[], offsets:ReadonlyMap<string, number>):boolean{
     const link = this.stage.illusionLinks.find(({a, b}):boolean => (a === this.tile && b === tile) || (b === this.tile && a === tile));
+    if(link ? !activeLinks.includes(link) : !areEndpointsDocked(this.stage, this.tile, tile, offsets)) return false;
+    const from = new Vector3(...getTilePosition(this.stage, this.tile, offsets));
+    const to = new Vector3(...getTilePosition(this.stage, tile, offsets));
+    const ladder = this.stage.ladder;
+    if(ladder && ((ladder.upper === this.tile && ladder.lower === tile) || (ladder.lower === this.tile && ladder.upper === tile))){
+      const descending = ladder.upper === this.tile;
+      const entry = new Vector3(...(descending ? ladder.top : ladder.bottom));
+      const exit = new Vector3(...(descending ? ladder.bottom : ladder.top));
+      const entryEnd = Math.max(0.12, from.distanceTo(entry) / WALK_SPEED);
+      const exitStart = entryEnd + entry.distanceTo(exit) / CLIMB_SPEED;
+      this.desiredHeading = headingToward(from, entry);
+      this.step = {
+        tile, from, to, ladder: {entry, exit, entryEnd, exitStart, heading: ladder.heading},
+        elapsed: 0, duration: exitStart + Math.max(0.12, exit.distanceTo(to) / WALK_SPEED),
+      };
+      return true;
+    }
+
     let bridge:Step["bridge"];
     if(link){
-      if(!activeLinks.includes(link)) return false;
+      const {aEdge, bEdge} = getShiftedIllusionLink(this.stage, link, offsets);
       const forward = link.a === this.tile;
-      const fromEdge = new Vector3(...(forward ? link.aEdge : link.bEdge));
-      const toEdge = new Vector3(...(forward ? link.bEdge : link.aEdge));
+      const fromEdge = new Vector3(...(forward ? aEdge : bEdge));
+      const toEdge = new Vector3(...(forward ? bEdge : aEdge));
       bridge = {fromEdge, toEdge, depth: toEdge.clone().sub(fromEdge)};
     }
-    const direction = bridge?.fromEdge ?? to;
-    this.desiredHeading = Math.atan2(direction.x - from.x, direction.z - from.z);
+    this.desiredHeading = headingToward(from, bridge?.fromEdge ?? to);
     const distance = bridge ? from.distanceTo(bridge.fromEdge) + to.distanceTo(bridge.toEdge) : from.distanceTo(to);
-    this.step = {tile, from, to, bridge, elapsed: 0, duration: Math.max(0.16, distance / 3.05)};
+    this.step = {tile, from, to, bridge, elapsed: 0, duration: Math.max(0.16, distance / WALK_SPEED)};
     return true;
+  }
+
+  private moveOnLadder(step:Step, ladder:LadderStep):void{
+    const {entry, exit, entryEnd, exitStart, heading} = ladder;
+    if(step.elapsed < entryEnd){
+      // 수직 이동이 시작되기 전에 사다리 쪽으로 몸을 돌린다.
+      if(step.elapsed >= entryEnd * 0.6) this.desiredHeading = heading;
+      this.position.lerpVectors(step.from, entry, step.elapsed / entryEnd);
+    } else if(step.elapsed < exitStart){
+      this.desiredHeading = heading;
+      this.position.lerpVectors(entry, exit, (step.elapsed - entryEnd) / (exitStart - entryEnd));
+    } else {
+      this.desiredHeading = headingToward(exit, step.to);
+      this.position.lerpVectors(exit, step.to, (step.elapsed - exitStart) / (step.duration - exitStart));
+    }
   }
 }

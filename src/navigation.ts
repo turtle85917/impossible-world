@@ -1,5 +1,5 @@
 import {Vector3, type OrthographicCamera} from "three";
-import type {IllusionLink, Position, StageDefinition} from "./stage";
+import {isDocked, shiftTilePoint, type IllusionLink, type Position, type StageDefinition} from "./stage";
 
 const CONNECT_DISTANCE = 4;
 
@@ -11,6 +11,14 @@ interface IllusionAlignment{
 
 function projectEndpoint(center:Position, halfEdge:Position, sign:number, camera:OrthographicCamera):Vector3{
   return new Vector3(center[0] + halfEdge[0] * sign, center[1] + halfEdge[1] * sign, center[2] + halfEdge[2] * sign).project(camera);
+}
+
+export function getShiftedIllusionLink(stage:StageDefinition, link:IllusionLink, offsets:ReadonlyMap<string, number>):IllusionLink{
+  return {
+    ...link,
+    aEdge: shiftTilePoint(stage, link.a, link.aEdge, offsets),
+    bEdge: shiftTilePoint(stage, link.b, link.bEdge, offsets),
+  };
 }
 
 export function getIllusionAlignment(link:IllusionLink, camera:OrthographicCamera, viewportWidth:number, viewportHeight:number):IllusionAlignment{
@@ -32,7 +40,15 @@ export function getIllusionAlignment(link:IllusionLink, camera:OrthographicCamer
   };
 }
 
-export function findRoute(stage:StageDefinition, from:string, to:string, activeLinks:readonly IllusionLink[]):string[]|null{
+export function areEndpointsDocked(stage:StageDefinition, from:string, to:string, offsets:ReadonlyMap<string, number>):boolean{
+  return stage.sliders.every((slider):boolean => {
+    if(isDocked(slider, offsets)) return true;
+    if(slider.tile === from || slider.tile === to) return false;
+    return !slider.connects.some(([a, b]):boolean => (a === from && b === to) || (b === from && a === to));
+  });
+}
+
+export function findRoute(stage:StageDefinition, from:string, to:string, activeLinks:readonly IllusionLink[], offsets:ReadonlyMap<string, number>):string[]|null{
   const neighbors = new Map<string, string[]>(stage.tiles.map(({id}):[string, string[]] => [id, []]));
   if(!neighbors.has(from) || !neighbors.has(to)) return null;
 
@@ -41,7 +57,14 @@ export function findRoute(stage:StageDefinition, from:string, to:string, activeL
     neighbors.get(b)?.push(a);
   };
 
-  for(const [a, b] of stage.physicalEdges) connect(a, b);
+  const connectPhysical = (a:string, b:string):void => {
+    if(areEndpointsDocked(stage, a, b, offsets)) connect(a, b);
+  };
+
+  for(const [a, b] of stage.physicalEdges) connectPhysical(a, b);
+  for(const slider of stage.sliders){
+    for(const [a, b] of slider.connects) connectPhysical(a, b);
+  }
   for(const {a, b} of activeLinks) connect(a, b);
 
   const queue = [from];

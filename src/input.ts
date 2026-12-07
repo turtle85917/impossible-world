@@ -1,57 +1,106 @@
+export type SlideAxis = "horizontal"|"vertical";
+
 interface GameInput{
+  isLocked():boolean;
+  beginSlide(x:number, y:number):boolean;
+  slide(dx:number, dy:number):void;
+  endSlide(commit:boolean):void;
+  nudge(axis:SlideAxis, direction:number):void;
   rotate(pixels:number):void;
   stopRotating():void;
   pick(x:number, y:number):void;
   hover(x:number, y:number):void;
   clearHover():void;
-  goToGoal():void;
+  goToNextTarget():void;
 }
 
-export function bindInput(canvas:HTMLCanvasElement, input:GameInput):void{
-  let press:{id:number; x:number; y:number; lastX:number; dragging:boolean;}|undefined;
+const gameplayKeys = new Set(["Enter", ' ', "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+
+export function bindInput(canvas:HTMLCanvasElement, input:GameInput):()=>void{
+  let press:{id:number; x:number; y:number; lastX:number; sliding:boolean; dragging:boolean;}|undefined;
+  const blockedKeys = new Set<string>();
+
+  function cancelInput():void{
+    if(!press) return;
+    const {id, sliding} = press;
+    press = undefined;
+    canvas.classList.remove("is-dragging");
+    if(canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    if(sliding) input.endSlide(false);
+  }
 
   canvas.addEventListener("pointerdown", (event):void => {
-    if(press || event.button !== 0 || !event.isPrimary) return;
+    if(input.isLocked() || press || event.button !== 0 || !event.isPrimary) return;
     canvas.setPointerCapture(event.pointerId);
-    press = {id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX, dragging: false};
+    press = {id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX, sliding: input.beginSlide(event.clientX, event.clientY), dragging: false};
   });
 
   canvas.addEventListener("pointermove", (event):void => {
+    if(input.isLocked()) return;
     if(press?.id !== event.pointerId){
       if(!press && event.pointerType === "mouse") input.hover(event.clientX, event.clientY);
       return;
     }
-    if(!press.dragging && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 5){
+    const dx = event.clientX - press.x;
+    const dy = event.clientY - press.y;
+    if(!press.dragging && Math.hypot(dx, dy) >= 5){
       press.dragging = true;
       canvas.classList.add("is-dragging");
       input.clearHover();
     }
     if(press.dragging){
-      input.rotate(event.clientX - press.lastX);
-      press.lastX = event.clientX;
+      if(press.sliding) input.slide(dx, dy);
+      else {
+        input.rotate(event.clientX - press.lastX);
+        press.lastX = event.clientX;
+      }
     }
   });
 
   function endPress(event:PointerEvent):void{
     if(press?.id !== event.pointerId) return;
-    const {dragging} = press;
+    if(input.isLocked()){
+      cancelInput();
+      return;
+    }
+    const {dragging, sliding} = press;
     press = undefined;
     canvas.classList.remove("is-dragging");
-    if(dragging) input.stopRotating();
-    else if(event.type === "pointerup") input.pick(event.clientX, event.clientY);
+    const released = event.type === "pointerup";
+    if(sliding) input.endSlide(released && dragging);
+    else if(dragging) input.stopRotating();
+    if(released && !dragging) input.pick(event.clientX, event.clientY);
   }
 
   canvas.addEventListener("pointerup", endPress);
   canvas.addEventListener("pointercancel", endPress);
   canvas.addEventListener("lostpointercapture", endPress);
-  canvas.addEventListener("pointerleave", input.clearHover);
+  canvas.addEventListener("pointerleave", ():void => {
+    if(!input.isLocked()) input.clearHover();
+  });
 
   canvas.addEventListener("keydown", (event):void => {
-    if(event.key === "Enter" || event.key === ' ') input.goToGoal();
-    else if(event.key === "ArrowLeft" || event.key === "ArrowRight"){
-      input.rotate(event.key === "ArrowRight" ? 12.5 : -12.5);
-      input.stopRotating();
-    } else return;
+    const {key} = event;
+    if(!gameplayKeys.has(key)) return;
     event.preventDefault();
+    if(input.isLocked()){
+      blockedKeys.add(key);
+      return;
+    }
+    if(event.repeat && blockedKeys.has(key)) return;
+    blockedKeys.delete(key);
+
+    if(key === "Enter" || key === ' ') input.goToNextTarget();
+    else if(key === "ArrowUp" || key === "ArrowDown") input.nudge("vertical", key === "ArrowDown" ? 1 : -1);
+    else {
+      const direction = key === "ArrowRight" ? 1 : -1;
+      if(event.shiftKey) input.nudge("horizontal", direction);
+      else {
+        input.rotate(direction * 12.5);
+        input.stopRotating();
+      }
+    }
   });
+
+  return cancelInput;
 }

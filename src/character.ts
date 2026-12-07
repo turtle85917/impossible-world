@@ -5,7 +5,7 @@ import {
 
 interface Character{
   root:Group;
-  pose(position:Vector3, heading:number, walking:boolean, crossing:boolean, delta:number, time:number):void;
+  pose(position:Vector3, heading:number, walking:boolean, crossing:boolean, delta:number, time:number, climbing:boolean, climbPhase:number):void;
 }
 
 export function createCharacter():Character{
@@ -61,20 +61,28 @@ export function createCharacter():Character{
 
   let stride = 0;
   let weight = 0;
+  let climbWeight = 0;
+  let climbSwing = 0;
   let onOverlay = false;
 
-  function pose(position:Vector3, heading:number, walking:boolean, crossing:boolean, delta:number, time:number):void{
+  function pose(position:Vector3, heading:number, walking:boolean, crossing:boolean, delta:number, time:number, climbing:boolean, climbPhase:number):void{
     root.position.copy(position);
     root.rotation.y = heading;
-    weight = MathUtils.damp(weight, Number(walking), 20, delta);
+    weight = MathUtils.damp(weight, Number(walking && !climbing), 20, delta);
+    climbWeight = MathUtils.damp(climbWeight, Number(climbing), 21, delta);
+    if(climbing) climbSwing = Math.sin(climbPhase * Math.PI * 6);
     stride += delta * 16;
     const swing = Math.sin(stride) * weight;
     figure.position.y = Math.abs(swing) * 0.052;
-    figure.rotation.z = swing * 0.04;
-    legs[0].rotation.x = swing * 0.67;
-    legs[1].rotation.x = -swing * 0.67;
-    arms[0].rotation.x = -swing * 0.42;
-    arms[1].rotation.x = swing * 0.42;
+    figure.position.z = climbWeight * 0.024;
+    figure.rotation.z = swing * 0.04 + climbSwing * climbWeight * 0.045;
+    for(let i = 0; i < 2; i++){
+      const side = i * 2 - 1;
+      legs[i].position.y = 0.29 + Math.max(0, side * climbSwing) * climbWeight * 0.055;
+      legs[i].rotation.x = -side * swing * 0.67 - climbWeight * (0.47 + side * climbSwing * 0.33);
+      arms[i].rotation.x = side * swing * 0.42 - climbWeight * (1.94 - side * climbSwing * 0.48);
+      arms[i].rotation.z = side * MathUtils.lerp(0.23, 0.09, climbWeight);
+    }
     tail.rotation.x = -0.42 - 0.12 * Math.sin(time * 5) - weight * 0.3;
 
     if(onOverlay !== crossing){

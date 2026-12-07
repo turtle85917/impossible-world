@@ -15,14 +15,16 @@ import {
   RingGeometry,
   Scene,
   Shape,
+  ShapeGeometry,
   SphereGeometry,
   Vector3,
   type Material,
   type Object3D,
 } from "three";
-import {TILE_SIZE, type Position, type StageDefinition, type TileDefinition} from "./stage";
+import {TILE_SIZE, type IllusionLink, type LadderDefinition, type Position, type SliderDefinition, type StageDefinition, type TileDefinition} from "./stage";
 
 const SLAB_HEIGHT = 0.27;
+const MARK_CLEARANCE = 0.01;
 const up = new Vector3(0, 1, 0);
 
 const palettes = {
@@ -38,10 +40,26 @@ const palettes = {
 
 type Palette = typeof palettes.near;
 
+interface SliderVisual{
+  group:Group;
+  origin:Vector3;
+  axis:Vector3;
+  accent:MeshStandardMaterial;
+  offset:number;
+}
+
+interface SeamMark{
+  material:MeshStandardMaterial;
+  idleColor:string;
+  activeColor:string;
+  endFaces:BoxGeometry["groups"];
+}
+
 interface StageScene{
   scene:Scene;
   surfaces:Object3D[];
-  setFeedback(hovered:string|null, path:readonly string[], activeLink:boolean):void;
+  setSliderOffset(tile:string, offset:number):void;
+  setFeedback(hovered:string|null, path:readonly string[], activeLinks:readonly IllusionLink[], activeSlider?:string|null):void;
   update(time:number, complete:boolean):void;
 }
 
@@ -72,6 +90,107 @@ function marker(parent:Object3D, inner:number, outer:number, color:string, y:num
   mesh.position.y = y;
   parent.add(mesh);
   return mesh;
+}
+
+function registerPickable(object:Object3D, tile:string, surfaces:Object3D[]):void{
+  object.traverse((part):void => {
+    if(part instanceof Mesh){
+      part.userData.tileId = tile;
+      surfaces.push(part);
+    }
+  });
+}
+
+function sliderHandle(parent:Group, vertical:boolean, surfaces:Object3D[], tile:string):MeshStandardMaterial{
+  const handle = new Group();
+  parent.add(handle);
+  const face = new Group();
+  face.position.y = vertical ? -0.11 : -0.135;
+  // 옆면 손잡이가 가로 발판의 도킹면을 침범하지 않게 한다.
+  if(!vertical) face.rotation.y = Math.PI / 2;
+  handle.add(face);
+  const base = stone(vertical ? "#926028" : "#255c58");
+  const accent = stone(vertical ? "#d8984b" : "#488e85");
+  accent.emissive.copy(accent.color);
+  block(face, vertical ? 0.42 : 0.69, vertical ? 0.37 : 0.22, 0.075, base, 0, 0, 0.614);
+  const sideAccent = block(face, vertical ? 0.34 : 0.62, vertical ? 0.29 : 0.16, 0.025, accent, 0, 0, 0.66);
+  block(handle, 0.61, 0.024, 0.3, base, 0, 0.013, 0.26);
+  const deckAccent = block(handle, 0.53, 0.012, 0.234, accent, 0, 0.03, 0.26);
+  sideAccent.castShadow = deckAccent.castShadow = false;
+
+  const arrow = new Shape();
+  arrow.moveTo(-0.225, 0);
+  arrow.lineTo(-0.112, 0.079);
+  arrow.lineTo(-0.112, 0.026);
+  arrow.lineTo(0.112, 0.026);
+  arrow.lineTo(0.112, 0.079);
+  arrow.lineTo(0.225, 0);
+  arrow.lineTo(0.112, -0.079);
+  arrow.lineTo(0.112, -0.026);
+  arrow.lineTo(-0.112, -0.026);
+  arrow.lineTo(-0.112, -0.079);
+  arrow.closePath();
+  const icon = new Mesh(new ShapeGeometry(arrow), paint("#fff9dd"));
+  icon.position.z = sideAccent.position.z + sideAccent.geometry.parameters.depth / 2 + MARK_CLEARANCE;
+  icon.scale.setScalar(vertical ? 0.57 : 0.94);
+  if(vertical) icon.rotation.z = Math.PI / 2;
+  face.add(icon);
+
+  const deckIcon = new Mesh(icon.geometry, icon.material);
+  deckIcon.rotation.x = -Math.PI / 2;
+  if(vertical) deckIcon.rotation.z = Math.PI / 2;
+  deckIcon.scale.setScalar(vertical ? 0.43 : 0.95);
+  deckIcon.position.copy(deckAccent.position);
+  deckIcon.position.y += deckAccent.geometry.parameters.height / 2 + MARK_CLEARANCE;
+  handle.add(deckIcon);
+  registerPickable(handle, tile, surfaces);
+  return accent;
+}
+
+function sliderGuide(scene:Scene, origin:Vector3, slider:SliderDefinition):void{
+  const guide = new Group();
+  guide.position.copy(origin);
+  scene.add(guide);
+  if(Math.abs(slider.axis[1]) > 0.5){
+    const rail = stone("#a17a58");
+    const stop = stone("#f0c27f");
+    const end = slider.distance * slider.axis[1];
+    for(const x of [-0.46, 0.46]){
+      block(guide, 0.066, Math.abs(end) + 0.34, 0.066, rail, x, end / 2 - 0.12, 0.69);
+      for(const y of [-0.19, end - 0.19]) block(guide, 0.135, 0.115, 0.13, stop, x, y, 0.69);
+    }
+    block(guide, 1.05, 0.10, 0.19, rail, 0, -0.36, 0.65);
+    return;
+  }
+
+  guide.rotation.y = Math.atan2(-slider.axis[2], slider.axis[0]);
+  const rail = stone("#817d9b");
+  const stop = stone("#80b1aa");
+  for(const z of [-0.34, 0.34]){
+    block(guide, slider.distance + 0.89, 0.095, 0.095, rail, slider.distance / 2, -0.326, z);
+    for(const x of [-0.37, slider.distance + 0.37]) block(guide, 0.12, 0.134, 0.155, stop, x, -0.326, z);
+  }
+  block(guide, 0.17, 0.12, 0.84, rail, 0.08, -0.412, 0);
+}
+
+function buildLadder(scene:Scene, ladder:LadderDefinition):void{
+  const group = new Group();
+  group.name = "ladder";
+  group.position.set(...ladder.bottom);
+  group.rotation.y = ladder.heading;
+  group.translateZ(0.21);
+  scene.add(group);
+  const height = ladder.top[1] - ladder.bottom[1];
+  const rail = stone("#875a3d");
+  const rung = stone("#cc985f");
+  const cap = stone("#f2c894");
+  for(const x of [-0.29, 0.29]){
+    block(group, 0.088, height + 0.21, 0.095, rail, x, height / 2 + 0.07, 0);
+    block(group, 0.113, 0.085, 0.115, cap, x, height + 0.16, 0);
+    for(const y of [0.14, height - 0.15]) block(group, 0.102, 0.091, 0.16, rail, x, y, 0.074);
+  }
+  const steps = Math.max(2, Math.round(height / 0.245));
+  for(let i = 0; i < steps; i++) block(group, 0.54, 0.064, 0.078, rung, 0, (i + 0.58) * height / steps, -0.018);
 }
 
 function plinth(parent:Object3D, palette:Palette, depth:number):void{
@@ -190,9 +309,9 @@ function portal(parent:Object3D, yaw:number):{group:Group; door:MeshStandardMate
 export function createStageScene(stage:StageDefinition):StageScene{
   const scene = new Scene();
   const surfaces:Object3D[] = [];
-  const tiles = new Map<string, {top:MeshStandardMaterial; outline:LineBasicMaterial}>();
+  const tiles = new Map<string, {slab:BoxGeometry; top:MeshStandardMaterial; outline:LineBasicMaterial}>();
+  const sliding = new Map<string, SliderVisual>();
   const leaves:Group[] = [];
-  const glow = new MeshStandardMaterial({color: "#caa876", emissive: "#e8b971", roughness: 0.8});
 
   const hemisphere = new HemisphereLight("#fff5e8", "#9486be", 1.72);
   const sun = new DirectionalLight("#fff0dc", 2.05);
@@ -210,6 +329,8 @@ export function createStageScene(stage:StageDefinition):StageScene{
   scene.add(hemisphere, sun, sun.target);
 
   const tileGroups = new Map<string, Group>();
+  const sliderByTile = new Map(stage.sliders.map((slider):[string, SliderDefinition] => [slider.tile, slider]));
+  const layoutEdges = [...stage.physicalEdges, ...stage.sliders.flatMap((slider):SliderDefinition["connects"] => slider.connects)];
   const paletteOf = (tile:TileDefinition):Palette => tile.group === "far" ? palettes.far : palettes.near;
   const alignedView = new Vector3(Math.sin(stage.camera.alignedYaw), 0, Math.cos(stage.camera.alignedYaw));
   const edge = TILE_SIZE / 2 - 0.018;
@@ -228,7 +349,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
     const colors = paletteOf(tile);
     const top = stone(colors.top);
     const side = stone(colors.side);
-    block(group, TILE_SIZE, SLAB_HEIGHT, TILE_SIZE, [side, side, top, stone(colors.shade), side, side], 0, -SLAB_HEIGHT / 2, 0);
+    const slab = block(group, TILE_SIZE, SLAB_HEIGHT, TILE_SIZE, [side, side, top, stone(colors.shade), side, side], 0, -SLAB_HEIGHT / 2, 0);
 
     const outline = new LineBasicMaterial({color: colors.line, transparent: true, opacity: 0.28});
     group.add(new LineLoop(outlineShape, outline));
@@ -238,14 +359,23 @@ export function createStageScene(stage:StageDefinition):StageScene{
     surface.userData.tileId = tile.id;
     group.add(surface);
     surfaces.push(surface);
-    tiles.set(tile.id, {top, outline});
+    tiles.set(tile.id, {slab: slab.geometry, top, outline});
+
+    const slider = sliderByTile.get(tile.id);
+    if(slider){
+      group.name = `slider:${tile.id}`;
+      registerPickable(slab, tile.id, surfaces);
+      const accent = sliderHandle(group, Math.abs(slider.axis[1]) > 0.5, surfaces, tile.id);
+      sliderGuide(scene, group.position, slider);
+      sliding.set(tile.id, {group, origin: group.position.clone(), axis: new Vector3(...slider.axis), accent, offset: 0});
+    }
   }
 
   let goalPortal:ReturnType<typeof portal>|undefined;
   for(const tile of stage.tiles){
     const group = tileGroups.get(tile.id)!;
     const palette = paletteOf(tile);
-    const neighbors = stage.physicalEdges.flatMap(([a, b]):string[] => a === tile.id ? [b] : b === tile.id ? [a] : []);
+    const neighbors = layoutEdges.flatMap(([a, b]):string[] => a === tile.id ? [b] : b === tile.id ? [a] : []);
     const directions = stage.tiles.filter((other):boolean => neighbors.includes(other.id))
       .map(({position}):Vector3 => new Vector3(position[0] - tile.position[0], 0, position[2] - tile.position[2]).normalize());
 
@@ -261,13 +391,8 @@ export function createStageScene(stage:StageDefinition):StageScene{
         if(entrance.dot(alignedView) < 0) entrance.negate();
       }
       goalPortal = portal(group, Math.atan2(entrance.x, entrance.z));
-      goalPortal.group.traverse((part):void => {
-        if(part instanceof Mesh){
-          part.userData.tileId = tile.id;
-          surfaces.push(part);
-        }
-      });
-    } else if(directions.length === 2 && Math.abs(directions[0].dot(directions[1])) < 0.4){
+      registerPickable(goalPortal.group, tile.id, surfaces);
+    } else if(!sliderByTile.has(tile.id) && directions.length === 2 && Math.abs(directions[0].dot(directions[1])) < 0.4){
       pier(group, palette, tile.group === "far" ? 1.08 : 1.9);
       const opensRight = directions[0].x + directions[1].x < 0;
       const x = opensRight ? 0.94 : -0.28;
@@ -277,38 +402,77 @@ export function createStageScene(stage:StageDefinition):StageScene{
     }
   }
 
+  if(stage.ladder) buildLadder(scene, stage.ladder);
+  for(const slider of stage.sliders) setSliderOffset(slider.tile, slider.distance);
+
   const tilePositions = new Map(stage.tiles.map((tile):[string, Position] => [tile.id, tile.position]));
-  for(const {a, b, aEdge, bEdge} of stage.illusionLinks){
+  const seamMarks = new Map<IllusionLink, SeamMark>();
+  const endFaceCounts = new Map<BoxGeometry["groups"][number], number>();
+  for(const link of stage.illusionLinks){
+    const {a, b, aEdge, bEdge} = link;
+    const atLift = [a, b].some((tile):boolean => Boolean(sliderByTile.get(tile)?.axis[1]));
+    const idleColor = atLift ? "#7c9b86" : "#caa876";
+    const activeColor = atLift ? "#b9ffdd" : "#ffe3a1";
+    const material = new MeshStandardMaterial({color: idleColor, emissive: activeColor, roughness: 0.8});
+    const endFaces:BoxGeometry["groups"] = [];
+    seamMarks.set(link, {material, idleColor, activeColor, endFaces});
     for(const [id, position] of [[a, aEdge], [b, bEdge]] as const){
       const center = tilePositions.get(id);
       const group = tileGroups.get(id);
       if(!center || !group) continue;
       const direction = new Vector3(position[0] - center[0], 0, position[2] - center[2]).normalize();
+      // BoxGeometry의 그룹 0/1은 X면, 4/5는 Z면이다.
+      const side = Math.abs(direction.x) > Math.abs(direction.z) ? (direction.x > 0 ? 0 : 1) : (direction.z > 0 ? 4 : 5);
+      const endFace = tiles.get(id)?.slab.groups[side];
+      if(endFace){
+        endFaces.push(endFace);
+        endFaceCounts.set(endFace, endFace.count);
+      }
       const cross = new Vector3(-direction.z, 0, direction.x);
       for(const index of [-1, 0, 1]){
         const pin = direction.clone().multiplyScalar(TILE_SIZE * 0.41).addScaledVector(cross, index * 0.17);
-        const mark = block(group, index === 0 ? 0.083 : 0.033, 0.006, 0.027, glow, pin.x, 0.007, pin.z);
+        const mark = block(group, index === 0 ? 0.083 : 0.033, 0.006, 0.027, material, pin.x, MARK_CLEARANCE, pin.z);
         mark.rotation.y = Math.atan2(direction.x, direction.z);
         mark.castShadow = false;
+        mark.receiveShadow = false;
       }
     }
   }
 
-  let isAligned = false;
-  function setFeedback(hovered:string|null, path:readonly string[], activeLink:boolean):void{
-    isAligned = activeLink;
+  function setSliderOffset(tile:string, offset:number):void{
+    const visual = sliding.get(tile);
+    if(!visual || visual.offset === offset) return;
+    visual.offset = offset;
+    visual.group.position.copy(visual.origin).addScaledVector(visual.axis, offset);
+    visual.group.updateMatrixWorld(true);
+  }
+
+  let alignedLinks:readonly IllusionLink[] = [];
+  function setFeedback(hovered:string|null, path:readonly string[], activeLinks:readonly IllusionLink[], activeSlider:string|null = null):void{
+    alignedLinks = activeLinks;
     for(const [id, {top, outline}] of tiles){
-      const selected = id === hovered;
+      const selected = id === hovered || id === activeSlider;
       const queued = path.includes(id);
       top.emissive.set(selected ? "#fbebc4" : "#f9d9bc");
       top.emissiveIntensity = selected ? 0.31 : queued ? 0.125 : 0;
       outline.opacity = selected ? 0.67 : queued ? 0.49 : 0.28;
     }
-    glow.color.set(activeLink ? "#ffe3a1" : "#caa876");
+    for(const [id, visual] of sliding){
+      visual.accent.emissiveIntensity = id === activeSlider ? 0.42 : id === hovered ? 0.21 : visual.offset === 0 ? 0.14 : 0.05;
+    }
+    for(const [face, count] of endFaceCounts) face.count = count;
+    for(const [link, {material, idleColor, activeColor, endFaces}] of seamMarks){
+      const aligned = activeLinks.includes(link);
+      material.color.set(aligned ? activeColor : idleColor);
+      // 이음매가 열리면 단면이 뒤쪽 발판의 윗면을 가리지 않게 한다.
+      if(aligned) for(const face of endFaces) face.count = 0;
+    }
   }
 
   function update(time:number, complete:boolean):void{
-    glow.emissiveIntensity = isAligned ? 0.66 + Math.sin(time * 4.3) * 0.19 : 0.07;
+    for(const [link, {material}] of seamMarks){
+      material.emissiveIntensity = alignedLinks.includes(link) ? 0.66 + Math.sin(time * 4.3) * 0.19 : 0.07;
+    }
     leaves.forEach((crown, index):void => {
       crown.rotation.z = Math.sin(time * 1.35 + index * 1.3) * 0.065;
     });
@@ -318,5 +482,5 @@ export function createStageScene(stage:StageDefinition):StageScene{
     }
   }
 
-  return {scene, surfaces, setFeedback, update};
+  return {scene, surfaces, setSliderOffset, setFeedback, update};
 }
