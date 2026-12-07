@@ -214,7 +214,7 @@ export const levelOne:StageDefinition = {
       id: "tower-wing",
       pivot: [0, 1.5, 0],
       tiles: ["wing-entry", "wing-arm", "wing-hub", "wing-turn", "wing-exit"],
-      initialYaw: Math.PI / 2,
+      initialYaw: -Math.PI / 2,
       docks: [{yaw: 0, edges: [["wing-exit", "upper-dock"]]}],
     },
   ],
@@ -223,7 +223,7 @@ export const levelOne:StageDefinition = {
   goalYaw: 0,
   camera: {
     focus: [-0.45, 0.1, -0.9],
-    initialYaw: entryYaw,
+    initialYaw: entryYaw + Math.PI / 2,
     elevation,
     viewWidth: 12,
     viewHeight: 9.6,

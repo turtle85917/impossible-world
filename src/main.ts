@@ -312,7 +312,7 @@ function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void)
     }
     const angle = rotatorYaw(rotator, offsets);
     if(angle !== rotationTargets.get(rotator.id)) return;
-    rotationTargets.set(rotator.id, angle - Math.PI / 2);
+    rotationTargets.set(rotator.id, angle + Math.PI / 2);
     audio.effect("pick");
   }
 
