@@ -5,34 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#eee6ec" />
     <meta name="description" content="발판을 밀고 시점을 돌려 여행자를 문까지 이끄는 3D 착시 퍼즐입니다." />
-    <title>겹쳐진 길 · 폴드라인</title>
+    <title>층층 정원 · 폴드라인</title>
   </head>
   <body>
     <main class="stage" aria-label="겹쳐진 길 플레이 화면">
       <div id="viewport" class="viewport"></div>
-      <div class="alignment" id="link-status" data-state="searching">
-        <div class="alignment-label"><span class="alignment-dot" aria-hidden="true"></span><span id="link-label" role="status">발판을 맞추세요</span></div>
-        <div class="alignment-track" aria-hidden="true"><div id="link-meter"></div></div>
-      </div>
-      <div class="game-tools">
-        <button class="tool-button sound-button" id="sound" type="button" aria-label="게임 소리" aria-pressed="true" title="소리 끄기"><span aria-hidden="true">♪</span></button>
-        <button class="tool-button" id="reset" type="button" aria-label="처음부터" title="처음부터"><span aria-hidden="true">↺</span></button>
-      </div>
-      <div class="stage-marker start-label" id="start-marker" aria-hidden="true">출발</div>
-      <div class="stage-marker goal-label" id="goal-marker" aria-hidden="true">목표</div>
-      <div class="slider-markers" id="slider-markers" aria-hidden="true"></div>
-      <div class="guide" id="guide" aria-live="polite">
-        <strong id="guide-title">움직이는 발판</strong>
-        <p id="guide-text">청록색 발판을 레일 끝까지 밀어 길을 이으세요.</p>
-      </div>
-      <p class="stage-message" id="stage-message" role="status"></p>
-      <div class="complete-card" id="complete-card" hidden>
-        <span class="complete-icon" aria-hidden="true">✓</span>
-        <h1>스테이지 완료</h1>
-        <p>여행자가 문에 도착했어요.</p>
-        <button class="replay" id="replay" type="button">다시 플레이</button>
-      </div>
-      <p class="sr-only" id="keyboard-help">좌우 방향키로 시점을 돌리세요. Shift와 좌우 방향키로 좌우 발판을, 위아래 방향키로 높이 발판을 움직이세요. Enter 키로 금색 발판에 올라타거나 연결된 길을 따라 문까지 이동하세요.</p>
+      <canvas id="hud" aria-hidden="true"></canvas>
+      <p class="sr-only" id="stage-message" role="status"></p>
+      <p class="sr-only" id="tutorial-announcement" aria-live="polite"></p>
+      <p class="sr-only" id="keyboard-help">좌우 방향키로 시점을 돌리고 Enter 키로 이동하세요. 튜토리얼에서는 Shift와 좌우 방향키로 청록색 발판을, 위아래 방향키로 높이 발판을 움직입니다. 1단계에서는 숫자 1 키로 회랑을 오른쪽으로 돌립니다. M 키는 음소거, R 키는 1단계 다시하기입니다.</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -1,0 +1,202 @@
+export const tutorialSteps = [
+  {action: "right", text: "청록색 발판을 오른쪽으로 밀어 주세요."},
+  {action: "tap", text: "사다리 위쪽 발판을 눌러 올라가세요."},
+  {action: "turn-right", text: "화면을 오른쪽으로 밀어 금빛 길 끝을 맞추세요."},
+  {action: "tap", text: "주황색 발판을 눌러 사다리를 내려가세요."},
+  {action: "up", text: "여행자가 탄 주황색 발판을 위로 올리세요."},
+  {action: "turn-left", text: "화면을 왼쪽으로 밀어 민트색 길 끝을 맞추세요."},
+  {action: "tap", text: "문 앞 발판을 눌러 길을 건너세요."},
+] as const;
+
+export interface ScreenPoint{
+  x:number;
+  y:number;
+}
+
+export interface TutorialCue{
+  step:number;
+  outline:readonly ScreenPoint[];
+  anchor?:ScreenPoint;
+}
+
+interface HudState{
+  cue?:TutorialCue;
+  complete?:boolean;
+  message?:string;
+  muted?:boolean;
+  time?:number;
+  reducedMotion?:boolean;
+  stageName?:string;
+  resetDisabled?:boolean;
+  nextLevel?:boolean;
+  instruction?:string;
+}
+
+interface Hud{
+  resize(width:number, height:number, ratio:number):void;
+  draw(state:HudState):void;
+  controlAt(x:number, y:number, complete:boolean):HudAction|undefined;
+}
+
+interface ButtonBounds{
+  x:number;
+  y:number;
+  w:number;
+  h:number;
+}
+
+export function createHud(canvas:HTMLCanvasElement):Hud{
+  const ctx = canvas.getContext("2d")!;
+  const hand = new Path2D("M-5 24 L-17 11 Q-20 6 -16 3 Q-13 1 -8 5 L-4 8 L-4 -17 Q-4 -23 1 -23 Q7 -23 7 -17 L7 -4 Q12 -8 16 -2 Q22 -4 24 3 Q30 3 30 10 L29 19 Q28 26 23 29 L23 34 L0 34 L0 29 Z");
+  let width = 0;
+  let height = 0;
+
+  function resize(nextWidth:number, nextHeight:number, ratio:number):void{
+    width = nextWidth;
+    height = nextHeight;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  }
+
+  function panel(x:number, y:number, w:number, h:number, color:string, radius:number = 12):void{
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, radius);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  function label(value:string, x:number, y:number, color:string, font:string, maxWidth:number = width - 42):void{
+    ctx.font = font;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = color;
+    ctx.fillText(value, x, y, maxWidth);
+  }
+
+  function bounds(action:HudAction):ButtonBounds{
+    if(action === "continue") return {x: (width - 150) / 2, y: height / 2 + 30, w: 150, h: 44};
+    const margin = Math.min(34, Math.max(14, width * 0.027));
+    return {x: width - margin - (action === "reset" ? 46 : 100), y: margin, w: 46, h: 46};
+  }
+
+  function controlAt(x:number, y:number, complete:boolean):HudAction|undefined{
+    const actions:readonly HudAction[] = complete ? ["sound", "reset", "continue"] : ["sound", "reset"];
+    return actions.find((action):boolean => {
+      const b = bounds(action);
+      return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+    });
+  }
+
+  function button(action:HudAction, glyph:string, disabled:boolean = false):void{
+    const {x, y, w, h} = bounds(action);
+    const dark = action === "continue";
+    ctx.globalAlpha = disabled ? 0.5 : 1;
+    panel(x, y, w, h, dark ? "#493b64" : "#fffdf6ee");
+    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", dark ? "700 14px system-ui" : "700 25px system-ui");
+    ctx.globalAlpha = 1;
+  }
+
+  function drawCue(cue:TutorialCue, time:number, reduced:boolean, safeBottom:number):void{
+    const {action, text} = tutorialSteps[cue.step];
+    const turning = action === "turn-right" || action === "turn-left";
+    const tap = action === "tap";
+    if(cue.outline.length){
+      ctx.fillStyle = "rgba(14, 11, 22, 0.61)";
+      ctx.fillRect(0, 0, width, height);
+      ctx.beginPath();
+      ctx.moveTo(cue.outline[0].x, cue.outline[0].y);
+      for(const {x, y} of cue.outline.slice(1)) ctx.lineTo(x, y);
+      ctx.closePath();
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.fillStyle = "#000000";
+      ctx.fill();
+      ctx.globalCompositeOperation = "source-over";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#fff1b7";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    const range = Math.min(turning ? 122 : 65, width * 0.21);
+    const dx = action === "turn-left" ? -range : action === "right" || turning ? range : 0;
+    const dy = action === "up" ? -range : 0;
+    const center = cue.anchor ?? {x: width / 2 - dx / 2, y: Math.max(96, height - safeBottom - 166)};
+    const startX = Math.max(22, Math.min(width - 22, center.x));
+    const startY = Math.max(48, Math.min(height - safeBottom - 110, center.y));
+    const endX = Math.max(22, Math.min(width - 22, startX + dx));
+    const endY = Math.max(48, startY + dy);
+    const cycle = ((time % 1550) + 1550) % 1550 / 1550;
+    const advance = reduced ? 0.35 : Math.min(1, Math.max(0, (cycle - 0.13) / 0.58));
+    const travel = advance * advance * (3 - 2 * advance);
+    if(!tap){
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(endX, endY);
+      ctx.strokeStyle = "#624d82";
+      ctx.lineWidth = 4;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      const angle = Math.atan2(endY - startY, endX - startX);
+      ctx.beginPath();
+      ctx.moveTo(endX - 12 * Math.cos(angle - 0.55), endY - 12 * Math.sin(angle - 0.55));
+      ctx.lineTo(endX, endY);
+      ctx.lineTo(endX - 12 * Math.cos(angle + 0.55), endY - 12 * Math.sin(angle + 0.55));
+      ctx.stroke();
+    }else if(reduced || cycle > 0.42 && cycle < 0.76){
+      ctx.beginPath();
+      ctx.arc(startX, startY, 10 + (reduced ? 0 : (cycle - 0.42) * 32), 0, Math.PI * 2);
+      ctx.strokeStyle = "#59426e";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    ctx.save();
+    ctx.translate(startX + (endX - startX) * travel, startY + (endY - startY) * travel + (tap ? 15 * Math.abs(1 - 2 * travel) : 0));
+    ctx.globalAlpha = reduced || cycle < 0.8 ? 1 : 1 - (cycle - 0.8) * 4.8;
+    ctx.scale(0.87, 0.87);
+    ctx.translate(0, 23);
+    ctx.fillStyle = "#fff8e8";
+    ctx.strokeStyle = "#463456";
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = "round";
+    ctx.fill(hand);
+    ctx.stroke(hand);
+    ctx.restore();
+
+    const w = Math.min(408, width - 26);
+    const y = height - safeBottom - 60;
+    panel((width - w) / 2, y, w, 60, "#fffaf1");
+    label(`${cue.step + 1} / ${tutorialSteps.length}`, width / 2, y + 17, "#705787", "700 11px system-ui", w - 26);
+    label(text, width / 2, y + 38, "#362c42", "700 13px system-ui", w - 24);
+  }
+
+  function draw({cue, complete, message, muted, time = 0, reducedMotion = false, stageName, resetDisabled, nextLevel, instruction}:HudState):void{
+    ctx.clearRect(0, 0, width, height);
+    const safeBottom = parseFloat(getComputedStyle(canvas).paddingBottom) || 14;
+    if(cue) drawCue(cue, time, reducedMotion, safeBottom);
+    if(stageName){
+      panel(14, 14, 112, 32, "#fffaf1ee", 9);
+      label(stageName, 70, 30, "#4c3e60", "700 12px system-ui", 98);
+    }
+    if(instruction && !complete){
+      const w = Math.min(380, width - 28);
+      panel((width - w) / 2, height - safeBottom - 42, w, 42, "#fffaf1ee");
+      label(instruction, width / 2, height - safeBottom - 21, "#443551", "700 13px system-ui", w - 22);
+    }
+    if(message) label(message, width / 2, height - safeBottom - (cue ? 78 : instruction ? 60 : 22), cue?.outline.length ? "#fff8ed" : "#443551", "700 13px system-ui");
+    if(complete){
+      const w = Math.min(280, width - 32);
+      panel(0, 0, width, height, "rgba(21, 15, 33, 0.36)", 0);
+      panel((width - w) / 2, height / 2 - 92, w, 184, "#fffaf1");
+      label(nextLevel ? "튜토리얼 완료" : "1단계 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui");
+      label("여행자가 문에 도착했어요.", width / 2, height / 2 - 18, "#665776", "600 13px system-ui");
+      button("continue", nextLevel ? "1단계 시작" : "다시 하기");
+    }
+    button("sound", muted ? "♪̸" : '♪');
+    button("reset", '↺', resetDisabled);
+  }
+
+  return {resize, draw, controlAt};
+}
+import type {HudAction} from "./input";
+

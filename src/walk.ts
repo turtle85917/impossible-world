@@ -127,8 +127,8 @@ export class Walker{
     if(link ? !activeLinks.includes(link) : !areEndpointsDocked(this.stage, this.tile, tile, offsets)) return false;
     const from = new Vector3(...getTilePosition(this.stage, this.tile, offsets));
     const to = new Vector3(...getTilePosition(this.stage, tile, offsets));
-    const ladder = this.stage.ladder;
-    if(ladder && ((ladder.upper === this.tile && ladder.lower === tile) || (ladder.lower === this.tile && ladder.upper === tile))){
+    const ladder = this.stage.ladders.find(({upper, lower}):boolean => (upper === this.tile && lower === tile) || (lower === this.tile && upper === tile));
+    if(ladder){
       const descending = ladder.upper === this.tile;
       const entry = new Vector3(...(descending ? ladder.top : ladder.bottom));
       const exit = new Vector3(...(descending ? ladder.bottom : ladder.top));

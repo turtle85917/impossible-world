@@ -6,11 +6,12 @@ import {
   Group,
   HemisphereLight,
   LineBasicMaterial,
-  LineLoop,
+  Line,
   BufferGeometry,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
+  Plane,
   PlaneGeometry,
   RingGeometry,
   Scene,
@@ -21,7 +22,7 @@ import {
   type Material,
   type Object3D,
 } from "three";
-import {TILE_SIZE, type IllusionLink, type LadderDefinition, type Position, type SliderDefinition, type StageDefinition, type TileDefinition} from "./stage";
+import {TILE_SIZE, type IllusionLink, type LadderDefinition, type Position, type RotatorDefinition, type SliderDefinition, type StageDefinition, type TileDefinition} from "./stage";
 
 const SLAB_HEIGHT = 0.27;
 const MARK_CLEARANCE = 0.01;
@@ -35,6 +36,10 @@ const palettes = {
   far: {
     top: "#ebb798", side: "#d59a7d", shade: "#bc7b65", line: "#9c6255",
     trim: "#f2cfb6", column: "#d7a084", base: "#c88f76",
+  },
+  stair: {
+    top: "#a6d4c4", side: "#75ac9f", shade: "#4d7c79", line: "#477470",
+    trim: "#d8e9d5", column: "#8bafa4", base: "#687e88",
   },
 };
 
@@ -53,14 +58,26 @@ interface SeamMark{
   idleColor:string;
   activeColor:string;
   endFaces:BoxGeometry["groups"];
+  edges:Line[];
+  liftPins:Mesh[];
 }
 
 interface StageScene{
   scene:Scene;
   surfaces:Object3D[];
+  rotatorHandles:Object3D[];
+  exit:ExitAnimation;
   setSliderOffset(tile:string, offset:number):void;
+  setRotatorAngle(id:string, yaw:number):void;
   setFeedback(hovered:string|null, path:readonly string[], activeLinks:readonly IllusionLink[], activeSlider?:string|null):void;
   update(time:number, complete:boolean):void;
+}
+
+interface ExitAnimation{
+  start:Vector3;
+  end:Vector3;
+  heading:number;
+  setOpen(progress:number):void;
 }
 
 const stone = (color:string):MeshStandardMaterial => new MeshStandardMaterial({color, roughness: 0.85});
@@ -101,21 +118,26 @@ function registerPickable(object:Object3D, tile:string, surfaces:Object3D[]):voi
   });
 }
 
-function sliderHandle(parent:Group, vertical:boolean, surfaces:Object3D[], tile:string):MeshStandardMaterial{
+function sliderHandle(parent:Group, slider:SliderDefinition, surfaces:Object3D[]):MeshStandardMaterial{
   const handle = new Group();
   parent.add(handle);
+  const vertical = Math.abs(slider.axis[1]) > 0.5;
   const face = new Group();
   face.position.y = vertical ? -0.11 : -0.135;
   // 옆면 손잡이가 가로 발판의 도킹면을 침범하지 않게 한다.
-  if(!vertical) face.rotation.y = Math.PI / 2;
+  if(!vertical) face.rotation.y = Math.atan2(slider.axis[0], slider.axis[2]);
   handle.add(face);
+  const deck = new Group();
+  deck.position.z = 0.24;
+  if(!vertical) deck.rotation.y = Math.atan2(-slider.axis[2], slider.axis[0]);
+  handle.add(deck);
   const base = stone(vertical ? "#926028" : "#255c58");
   const accent = stone(vertical ? "#d8984b" : "#488e85");
   accent.emissive.copy(accent.color);
   block(face, vertical ? 0.42 : 0.69, vertical ? 0.37 : 0.22, 0.075, base, 0, 0, 0.614);
   const sideAccent = block(face, vertical ? 0.34 : 0.62, vertical ? 0.29 : 0.16, 0.025, accent, 0, 0, 0.66);
-  block(handle, 0.61, 0.024, 0.3, base, 0, 0.013, 0.26);
-  const deckAccent = block(handle, 0.53, 0.012, 0.234, accent, 0, 0.03, 0.26);
+  block(deck, 0.61, 0.024, 0.3, base, 0, 0.013, 0);
+  const deckAccent = block(deck, 0.53, 0.012, 0.234, accent, 0, 0.03, 0);
   sideAccent.castShadow = deckAccent.castShadow = false;
 
   const arrow = new Shape();
@@ -142,22 +164,24 @@ function sliderHandle(parent:Group, vertical:boolean, surfaces:Object3D[], tile:
   deckIcon.scale.setScalar(vertical ? 0.43 : 0.95);
   deckIcon.position.copy(deckAccent.position);
   deckIcon.position.y += deckAccent.geometry.parameters.height / 2 + MARK_CLEARANCE;
-  handle.add(deckIcon);
-  registerPickable(handle, tile, surfaces);
+  deck.add(deckIcon);
+  registerPickable(handle, slider.tile, surfaces);
   return accent;
 }
 
-function sliderGuide(scene:Scene, origin:Vector3, slider:SliderDefinition):void{
+function sliderGuide(scene:Scene, origin:Vector3, slider:SliderDefinition, exitEdge?:Position):void{
   const guide = new Group();
   guide.position.copy(origin);
   scene.add(guide);
   if(Math.abs(slider.axis[1]) > 0.5){
+    // 승강 레일을 착시 출구 반대편으로 옮겨 이음매 앞을 비운다.
+    if(exitEdge) guide.rotation.y = Math.atan2(origin.x - exitEdge[0], origin.z - exitEdge[2]);
     const rail = stone("#a17a58");
     const stop = stone("#f0c27f");
     const end = slider.distance * slider.axis[1];
     for(const x of [-0.46, 0.46]){
-      block(guide, 0.066, Math.abs(end) + 0.34, 0.066, rail, x, end / 2 - 0.12, 0.69);
-      for(const y of [-0.19, end - 0.19]) block(guide, 0.135, 0.115, 0.13, stop, x, y, 0.69);
+      block(guide, 0.066, Math.abs(end) + 0.1, 0.066, rail, x, end / 2 - 0.24, 0.69);
+      for(const y of [-0.19, end - 0.25]) block(guide, 0.135, 0.115, 0.13, stop, x, y, 0.69);
     }
     block(guide, 1.05, 0.10, 0.19, rail, 0, -0.36, 0.65);
     return;
@@ -231,6 +255,17 @@ function pier(parent:Object3D, palette:Palette, height:number):void{
   }
 }
 
+function lookoutSupport(parent:Group, palette:Palette, ladder:LadderDefinition):void{
+  const support = new Group();
+  support.rotation.y = ladder.heading;
+  support.translateZ(0.16);
+  support.scale.set(0.84, 1, 0.55);
+  parent.add(support);
+  pier(support, palette, 1.9 + ladder.top[1] - ladder.bottom[1]);
+  marker(parent, 0.24, 0.263, "#8378a3", MARK_CLEARANCE);
+  marker(parent, 0.307, 0.317, "#ece5f8", MARK_CLEARANCE);
+}
+
 function planter(parent:Object3D, palette:Palette, x:number, y:number, z:number):Group{
   const group = new Group();
   group.position.set(x, y, z);
@@ -275,41 +310,151 @@ function arch(parent:Object3D, width:number, height:number, depth:number, color:
   return frame;
 }
 
-function portal(parent:Object3D, yaw:number):{group:Group; door:MeshStandardMaterial; emblem:Mesh<PlaneGeometry, MeshBasicMaterial>}{
+function portalFrame(parent:Group, width:number, height:number, depth:number, color:string, z:number):void{
+  const radius = width / 2;
+  const spring = height - radius;
+  const inner = 0.35;
+  const innerSpring = 1.12 - inner;
+  const shape = new Shape();
+  shape.moveTo(-radius, 0);
+  shape.lineTo(-radius, spring);
+  shape.absarc(0, spring, radius, Math.PI, 0, true);
+  shape.lineTo(radius, 0);
+  shape.lineTo(inner, 0);
+  shape.lineTo(inner, innerSpring);
+  shape.absarc(0, innerSpring, inner, 0, Math.PI, false);
+  shape.lineTo(-inner, 0);
+  shape.closePath();
+  const frame = new Mesh(new ExtrudeGeometry(shape, {depth, curveSegments: 18, bevelEnabled: false}), stone(color));
+  frame.position.z = z;
+  frame.castShadow = frame.receiveShadow = true;
+  parent.add(frame);
+}
+
+function portal(parent:Group, yaw:number):{group:Group; interior:MeshStandardMaterial; exit:ExitAnimation}{
   const group = new Group();
   group.position.set(-Math.sin(yaw) * 0.39, 0.042, -Math.cos(yaw) * 0.39);
   group.rotation.y = yaw;
   parent.add(group);
 
-  block(group, 1.07, 0.085, 0.38, stone("#f6d8bb"), 0, -0.001, 0.01);
-  arch(group, 0.97, 1.3, 0.31, "#b97c65", -0.17);
-  arch(group, 0.94, 1.3, 0.045, "#f0c8a4", 0.14);
-  arch(group, 0.76, 1.159, 0.033, "#9c695c", 0.185);
-  arch(group, 0.65, 1.067, 0.013, "#2f464a", 0.218);
-  const door = arch(group, 0.535, 0.992, 0.009, "#3e6262", 0.231).material;
+  block(group, 1.07, 0.08, 0.40, stone("#f6d8bb"), 0, -0.04, 0.01);
+  portalFrame(group, 1.05, 1.39, 0.39, "#b97c65", -0.18);
+  portalFrame(group, 0.95, 1.32, 0.042, "#f0c8a4", 0.21);
+  const interior = arch(group, 0.72, 1.14, 0.08, "#202f38", -0.19).material;
+  interior.emissive.set("#446f6d");
+  const panel = new Group();
+  group.add(panel);
+  arch(panel, 0.69, 1.11, 0.02, "#2f464a", 0.215);
+  const door = arch(panel, 0.56, 1.02, 0.01, "#3e6262", 0.233).material;
   door.emissive.set("#71dfb6");
   door.emissiveIntensity = 0.045;
 
   const slat = stone("#304e54");
   for(let i = -2; i <= 2; i++){
-    block(group, 0.012, 0.66 + (2 - Math.abs(i)) * 0.045, 0.012, slat, i * 0.088, 0.34, 0.246);
+    block(panel, 0.012, 0.66 + (2 - Math.abs(i)) * 0.045, 0.012, slat, i * 0.088, 0.34, 0.246);
   }
 
   const emblem = new Mesh(new PlaneGeometry(0.132, 0.132), paint("#e9c784"));
   emblem.rotation.z = Math.PI / 4;
   emblem.position.set(0, 0.68, 0.254);
-  group.add(emblem);
+  panel.add(emblem);
   const center = new Mesh(new PlaneGeometry(0.046, 0.046), paint("#3e6262"));
   center.position.z = 0.001;
   emblem.add(center);
 
-  return {group, door, emblem};
+  const start = parent.getWorldPosition(new Vector3());
+  const end = start.clone().addScaledVector(new Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), 0.78);
+  const floor = new Plane(up, -start.y - group.position.y);
+  panel.traverse((part):void => {
+    if(!(part instanceof Mesh)) return;
+    const material = part.material as Material;
+    material.clippingPlanes = [floor];
+    material.clipShadows = true;
+  });
+
+  function setOpen(progress:number):void{
+    panel.position.y = -1.13 * progress;
+    panel.visible = progress < 1;
+  }
+
+  return {group, interior, exit: {start, end, heading: yaw + Math.PI, setOpen}};
+}
+
+function rotatingBase(scene:Scene, rotator:RotatorDefinition, handles:Object3D[]):Group{
+  const base = new Group();
+  base.position.set(...rotator.pivot);
+  scene.add(base);
+  const metal = stone("#638e8a");
+  const trim = stone("#c9d8be");
+  const teal = stone("#306d65");
+  cylinder(base, new CylinderGeometry(1.17, 1.31, 0.24, 32), metal, 0, -2.93, 0);
+  cylinder(base, new CylinderGeometry(1.12, 1.18, 0.18, 32), trim, 0, -2.72, 0);
+  cylinder(base, new CylinderGeometry(0.84, 0.98, 2.18, 32), metal, 0, -1.54, 0);
+  cylinder(base, new CylinderGeometry(0.91, 0.91, 0.13, 32), trim, 0, -0.53, 0);
+
+  const moving = new Group();
+  moving.name = rotator.id;
+  moving.rotation.y = rotator.initialYaw;
+  base.add(moving);
+  cylinder(moving, new CylinderGeometry(0.66, 0.81, 0.24, 24), stone("#526e7e"), 0, -0.34, 0);
+
+  const arrow = new Shape();
+  arrow.moveTo(-0.06, -0.048);
+  arrow.lineTo(0.067, 0);
+  arrow.lineTo(-0.06, 0.048);
+  arrow.closePath();
+  const arrowShape = new ShapeGeometry(arrow);
+  const arrowArc = new RingGeometry(0.12, 0.16, 28, 1, Math.PI * 0.13, Math.PI * 1.57);
+  const glyph = paint("#fff3c2");
+  const dial = new Group();
+  dial.position.set(1, 1.2, 1.02);
+  base.add(dial);
+  block(base, 0.42, 0.21, 1.06, metal, 0.96, -0.48, 0.62);
+  cylinder(dial, new CylinderGeometry(0.10, 0.16, 1.52, 16), metal, 0, -0.90, 0);
+  cylinder(dial, new CylinderGeometry(0.36, 0.34, 0.20, 24), trim, 0, -0.10, 0);
+  const face = cylinder(dial, new CylinderGeometry(0.40, 0.40, 0.10, 28), teal, 0, 0.038, 0);
+  face.userData.rotatorId = rotator.id;
+  handles.push(face);
+  const arc = new Mesh(arrowArc, glyph);
+  arc.rotation.x = -Math.PI / 2;
+  arc.position.y = 0.095;
+  arc.scale.setScalar(1.4);
+  dial.add(arc);
+  const tip = new Mesh(arrowShape, glyph);
+  tip.rotation.x = -Math.PI / 2;
+  tip.rotation.z = 0.63;
+  tip.position.set(0.13, 0.096, 0.145);
+  dial.add(tip);
+  return moving;
+}
+
+function buildStairTile(group:Group, tile:TileDefinition, neighbors:readonly Position[], top:MeshStandardMaterial, surfaces:Object3D[]):void{
+  const center = tile.position;
+  const slope = neighbors.find((point):boolean => point[1] !== center[1]);
+  const alongX = !slope || Math.abs(slope[0] - center[0]) >= Math.abs(slope[2] - center[2]);
+  const axis = alongX ? 0 : 2;
+  const palette = palettes.stair;
+  const side = stone(palette.side);
+  const faces = [side, side, top, stone(palette.shade), side, side];
+  for(const direction of [-1, 1]){
+    const adjacent = neighbors.find((point):boolean => Math.sign(point[axis] - center[axis]) === direction);
+    const rise = adjacent ? (adjacent[1] - center[1]) / 2 : 0;
+    const count = rise ? 3 : 1;
+    const span = TILE_SIZE / (count * 2);
+    for(let i = 0; i < count; i++){
+      const offset = direction * span * (i + 0.5);
+      const height = rise * (i + 0.5) / count;
+      const tread = block(group, alongX ? span : TILE_SIZE, SLAB_HEIGHT, alongX ? TILE_SIZE : span, faces, alongX ? offset : 0, height - SLAB_HEIGHT / 2, alongX ? 0 : offset);
+      registerPickable(tread, tile.id, surfaces);
+    }
+  }
 }
 
 export function createStageScene(stage:StageDefinition):StageScene{
   const scene = new Scene();
   const surfaces:Object3D[] = [];
-  const tiles = new Map<string, {slab:BoxGeometry; top:MeshStandardMaterial; outline:LineBasicMaterial}>();
+  const rotatorHandles:Object3D[] = [];
+  const tiles = new Map<string, {slab?:BoxGeometry; top:MeshStandardMaterial; outline:LineBasicMaterial; edges:Map<number, Line>}>();
   const sliding = new Map<string, SliderVisual>();
   const leaves:Group[] = [];
 
@@ -329,44 +474,78 @@ export function createStageScene(stage:StageDefinition):StageScene{
   scene.add(hemisphere, sun, sun.target);
 
   const tileGroups = new Map<string, Group>();
+  const rotationGroups = new Map<string, Group>();
+  const rotatorByTile = new Map<string, RotatorDefinition>();
+  const tilePositions = new Map(stage.tiles.map((tile):[string, Position] => [tile.id, tile.position]));
+  for(const rotator of stage.rotators ?? []){
+    rotationGroups.set(rotator.id, rotatingBase(scene, rotator, rotatorHandles));
+    for(const tile of rotator.tiles) rotatorByTile.set(tile, rotator);
+  }
   const sliderByTile = new Map(stage.sliders.map((slider):[string, SliderDefinition] => [slider.tile, slider]));
   const layoutEdges = [...stage.physicalEdges, ...stage.sliders.flatMap((slider):SliderDefinition["connects"] => slider.connects)];
   const paletteOf = (tile:TileDefinition):Palette => tile.group === "far" ? palettes.far : palettes.near;
-  const alignedView = new Vector3(Math.sin(stage.camera.alignedYaw), 0, Math.cos(stage.camera.alignedYaw));
+  const exitYaw = stage.illusionLinks.at(-1)?.yaw ?? stage.camera.initialYaw;
+  const exitView = new Vector3(Math.sin(exitYaw), 0, Math.cos(exitYaw));
+  const lookoutLadders = new Map(stage.ladders.filter(({lower}):boolean => !sliderByTile.has(lower))
+    .map((ladder):[string, LadderDefinition] => [ladder.upper, ladder]));
   const edge = TILE_SIZE / 2 - 0.018;
-  const outlineShape = new BufferGeometry().setFromPoints([
+  const corners = [
     new Vector3(-edge, 0.005, -edge), new Vector3(edge, 0.005, -edge),
     new Vector3(edge, 0.005, edge), new Vector3(-edge, 0.005, edge),
-  ]);
+  ];
+  const outlineShapes = [5, 0, 4, 1].map((side, index):[number, BufferGeometry] =>
+    [side, new BufferGeometry().setFromPoints([corners[index], corners[(index + 1) % corners.length]])]);
   const targetSurface = new PlaneGeometry(TILE_SIZE, TILE_SIZE);
   const surfaceMaterial = new MeshBasicMaterial({colorWrite: false, depthWrite: false});
 
   for(const tile of stage.tiles){
     const group = new Group();
     group.position.set(...tile.position);
-    scene.add(group);
+    const rotator = rotatorByTile.get(tile.id);
+    if(rotator){
+      group.position.sub(new Vector3(...rotator.pivot));
+      rotationGroups.get(rotator.id)!.add(group);
+    }else scene.add(group);
     tileGroups.set(tile.id, group);
-    const colors = paletteOf(tile);
+    const colors = rotator ? palettes.stair : paletteOf(tile);
     const top = stone(colors.top);
+    const outline = new LineBasicMaterial({color: colors.line, transparent: true, opacity: 0.28});
+    const edges = new Map<number, Line>();
+    if(rotator){
+      const neighbors = stage.physicalEdges.flatMap(([a, b]):Position[] => {
+        const other = a === tile.id ? b : b === tile.id ? a : undefined;
+        const position = other && rotator.tiles.includes(other) ? tilePositions.get(other) : undefined;
+        return position ? [position] : [];
+      });
+      if(neighbors.some((position):boolean => position[1] !== tile.position[1])){
+        buildStairTile(group, tile, neighbors, top, surfaces);
+        tiles.set(tile.id, {top, outline, edges});
+        continue;
+      }
+    }
     const side = stone(colors.side);
     const slab = block(group, TILE_SIZE, SLAB_HEIGHT, TILE_SIZE, [side, side, top, stone(colors.shade), side, side], 0, -SLAB_HEIGHT / 2, 0);
 
-    const outline = new LineBasicMaterial({color: colors.line, transparent: true, opacity: 0.28});
-    group.add(new LineLoop(outlineShape, outline));
+    for(const [side, shape] of outlineShapes){
+      const line = new Line(shape, outline);
+      edges.set(side, line);
+      group.add(line);
+    }
     const surface = new Mesh(targetSurface, surfaceMaterial);
     surface.rotation.x = -Math.PI / 2;
     surface.position.y = 0.007;
     surface.userData.tileId = tile.id;
     group.add(surface);
     surfaces.push(surface);
-    tiles.set(tile.id, {slab: slab.geometry, top, outline});
+    tiles.set(tile.id, {slab: slab.geometry, top, outline, edges});
 
     const slider = sliderByTile.get(tile.id);
     if(slider){
       group.name = `slider:${tile.id}`;
       registerPickable(slab, tile.id, surfaces);
-      const accent = sliderHandle(group, Math.abs(slider.axis[1]) > 0.5, surfaces, tile.id);
-      sliderGuide(scene, group.position, slider);
+      const accent = sliderHandle(group, slider, surfaces);
+      const exit = slider.axis[1] ? stage.illusionLinks.find(({a, b}):boolean => a === tile.id || b === tile.id) : undefined;
+      sliderGuide(scene, group.position, slider, exit?.a === tile.id ? exit.aEdge : exit?.bEdge);
       sliding.set(tile.id, {group, origin: group.position.clone(), axis: new Vector3(...slider.axis), accent, offset: 0});
     }
   }
@@ -378,6 +557,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
     const neighbors = layoutEdges.flatMap(([a, b]):string[] => a === tile.id ? [b] : b === tile.id ? [a] : []);
     const directions = stage.tiles.filter((other):boolean => neighbors.includes(other.id))
       .map(({position}):Vector3 => new Vector3(position[0] - tile.position[0], 0, position[2] - tile.position[2]).normalize());
+    const lookoutLadder = lookoutLadders.get(tile.id);
 
     if(tile.id === stage.start){
       plinth(group, palette, 0.38);
@@ -385,13 +565,17 @@ export function createStageScene(stage:StageDefinition):StageScene{
       marker(group, 0.298, 0.305, "#e5ddef", 0.009);
     } else if(tile.id === stage.goal){
       plinth(group, palette, 0.58);
-      const entrance = directions[0] ?? alignedView.clone();
-      if(entrance.dot(alignedView) < 0.35){
+      const entrance = directions[0] ?? exitView.clone();
+      if(entrance.dot(exitView) < 0.35){
         entrance.cross(up);
-        if(entrance.dot(alignedView) < 0) entrance.negate();
+        if(entrance.dot(exitView) < 0) entrance.negate();
       }
-      goalPortal = portal(group, Math.atan2(entrance.x, entrance.z));
+      goalPortal = portal(group, stage.goalYaw ?? Math.atan2(entrance.x, entrance.z));
       registerPickable(goalPortal.group, tile.id, surfaces);
+    } else if(lookoutLadder){
+      lookoutSupport(group, palette, lookoutLadder);
+      block(group, 0.56, 0.14, 0.58, stone(palette.trim), 0.79, -0.325, -0.18);
+      leaves.push(planter(group, palette, 0.88, -0.255, -0.18));
     } else if(!sliderByTile.has(tile.id) && directions.length === 2 && Math.abs(directions[0].dot(directions[1])) < 0.4){
       pier(group, palette, tile.group === "far" ? 1.08 : 1.9);
       const opensRight = directions[0].x + directions[1].x < 0;
@@ -402,20 +586,41 @@ export function createStageScene(stage:StageDefinition):StageScene{
     }
   }
 
-  if(stage.ladder) buildLadder(scene, stage.ladder);
-  for(const slider of stage.sliders) setSliderOffset(slider.tile, slider.distance);
+  for(const ladder of stage.ladders) buildLadder(scene, ladder);
+  for(const slider of stage.sliders) setSliderOffset(slider.tile, slider.initialOffset ?? slider.distance);
 
-  const tilePositions = new Map(stage.tiles.map((tile):[string, Position] => [tile.id, tile.position]));
+  const railMarker = stone("#69a696");
+  for(const slider of stage.sliders){
+    if(Math.abs(slider.axis[1]) > 0.5) continue;
+    for(const [a, b] of slider.connects){
+      for(const [id, toward] of [[a, b], [b, a]]){
+        const group = tileGroups.get(id);
+        const center = tilePositions.get(id);
+        const neighbor = tilePositions.get(toward);
+        if(!group || !center || !neighbor) continue;
+        const direction = new Vector3(neighbor[0] - center[0], 0, neighbor[2] - center[2]).normalize();
+        const tangent = new Vector3(-direction.z, 0, direction.x);
+        for(const offset of [-0.23, 0.23]){
+          const pin = direction.clone().multiplyScalar(0.49).addScaledVector(tangent, offset);
+          const mark = block(group, 0.125, 0.008, 0.045, railMarker, pin.x, MARK_CLEARANCE, pin.z);
+          mark.rotation.y = Math.atan2(direction.x, direction.z);
+          mark.castShadow = false;
+        }
+      }
+    }
+  }
   const seamMarks = new Map<IllusionLink, SeamMark>();
   const endFaceCounts = new Map<BoxGeometry["groups"][number], number>();
   for(const link of stage.illusionLinks){
     const {a, b, aEdge, bEdge} = link;
-    const atLift = [a, b].some((tile):boolean => Boolean(sliderByTile.get(tile)?.axis[1]));
+    const atLift = !!link.rotation || [a, b].some((tile):boolean => Boolean(sliderByTile.get(tile)?.axis[1]));
     const idleColor = atLift ? "#7c9b86" : "#caa876";
     const activeColor = atLift ? "#b9ffdd" : "#ffe3a1";
     const material = new MeshStandardMaterial({color: idleColor, emissive: activeColor, roughness: 0.8});
     const endFaces:BoxGeometry["groups"] = [];
-    seamMarks.set(link, {material, idleColor, activeColor, endFaces});
+    const edges:Line[] = [];
+    const liftPins:Mesh[] = [];
+    seamMarks.set(link, {material, idleColor, activeColor, endFaces, edges, liftPins});
     for(const [id, position] of [[a, aEdge], [b, bEdge]] as const){
       const center = tilePositions.get(id);
       const group = tileGroups.get(id);
@@ -423,7 +628,9 @@ export function createStageScene(stage:StageDefinition):StageScene{
       const direction = new Vector3(position[0] - center[0], 0, position[2] - center[2]).normalize();
       // BoxGeometry의 그룹 0/1은 X면, 4/5는 Z면이다.
       const side = Math.abs(direction.x) > Math.abs(direction.z) ? (direction.x > 0 ? 0 : 1) : (direction.z > 0 ? 4 : 5);
-      const endFace = tiles.get(id)?.slab.groups[side];
+      const endFace = tiles.get(id)?.slab?.groups[side];
+      const outlineEdge = tiles.get(id)?.edges.get(side);
+      if(outlineEdge) edges.push(outlineEdge);
       if(endFace){
         endFaces.push(endFace);
         endFaceCounts.set(endFace, endFace.count);
@@ -435,6 +642,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
         mark.rotation.y = Math.atan2(direction.x, direction.z);
         mark.castShadow = false;
         mark.receiveShadow = false;
+        if(atLift) liftPins.push(mark);
       }
     }
   }
@@ -445,6 +653,13 @@ export function createStageScene(stage:StageDefinition):StageScene{
     visual.offset = offset;
     visual.group.position.copy(visual.origin).addScaledVector(visual.axis, offset);
     visual.group.updateMatrixWorld(true);
+  }
+
+  function setRotatorAngle(id:string, yaw:number):void{
+    const group = rotationGroups.get(id);
+    if(!group || group.rotation.y === yaw) return;
+    group.rotation.y = yaw;
+    group.updateMatrixWorld(true);
   }
 
   let alignedLinks:readonly IllusionLink[] = [];
@@ -461,8 +676,11 @@ export function createStageScene(stage:StageDefinition):StageScene{
       visual.accent.emissiveIntensity = id === activeSlider ? 0.42 : id === hovered ? 0.21 : visual.offset === 0 ? 0.14 : 0.05;
     }
     for(const [face, count] of endFaceCounts) face.count = count;
-    for(const [link, {material, idleColor, activeColor, endFaces}] of seamMarks){
+    for(const {edges} of seamMarks.values()) for(const edge of edges) edge.visible = true;
+    for(const [link, {material, idleColor, activeColor, endFaces, edges, liftPins}] of seamMarks){
       const aligned = activeLinks.includes(link);
+      for(const pin of liftPins) pin.visible = !aligned;
+      if(aligned) for(const edge of edges) edge.visible = false;
       material.color.set(aligned ? activeColor : idleColor);
       // 이음매가 열리면 단면이 뒤쪽 발판의 윗면을 가리지 않게 한다.
       if(aligned) for(const face of endFaces) face.count = 0;
@@ -476,11 +694,8 @@ export function createStageScene(stage:StageDefinition):StageScene{
     leaves.forEach((crown, index):void => {
       crown.rotation.z = Math.sin(time * 1.35 + index * 1.3) * 0.065;
     });
-    if(goalPortal){
-      goalPortal.door.emissiveIntensity = complete ? 0.85 + Math.sin(time * 4) * 0.18 : 0.042;
-      goalPortal.emblem.rotation.z = Math.PI / 4 + (complete ? Math.sin(time * 3) * 0.12 : 0);
-    }
+    if(goalPortal) goalPortal.interior.emissiveIntensity = complete ? 0.6 + Math.sin(time * 4) * 0.12 : 0.28;
   }
 
-  return {scene, surfaces, setSliderOffset, setFeedback, update};
+  return {scene, surfaces, rotatorHandles, exit: goalPortal!.exit, setSliderOffset, setRotatorAngle, setFeedback, update};
 }

@@ -1,63 +1,47 @@
-import {Light, MathUtils, OrthographicCamera, Raycaster, Vector2, Vector3, WebGLRenderer} from "three";
+import {Light, MathUtils, Mesh, OrthographicCamera, Raycaster, Vector2, Vector3, WebGLRenderer} from "three";
 import {createAudio} from "./audio";
 import {createCharacter} from "./character";
-import {bindInput, type SlideAxis} from "./input";
-import {findRoute, getIllusionAlignment, getShiftedIllusionLink} from "./navigation";
+import {bindInput, type HudAction, type SlideAxis} from "./input";
+import {canProjectIllusion, findRoute, getIllusionAlignment, getShiftedIllusionLink} from "./navigation";
 import {createStageScene} from "./scene";
-import {getTilePosition, isDocked, stage, type IllusionLink, type SliderDefinition} from "./stage";
+import {getTilePosition, isDocked, levelOne, tutorialStage, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition, type StageDefinition} from "./stage";
 import {Walker} from "./walk";
+import {createHud, tutorialSteps, type ScreenPoint, type TutorialCue} from "./tutorial";
 import "./style.css";
 
 const viewport = document.querySelector<HTMLElement>("#viewport")!;
-const resetButton = document.querySelector<HTMLButtonElement>("#reset")!;
-const replayButton = document.querySelector<HTMLButtonElement>("#replay")!;
-const soundButton = document.querySelector<HTMLButtonElement>("#sound")!;
-const alignmentPanel = document.querySelector<HTMLElement>("#link-status")!;
-const alignmentLabel = document.querySelector<HTMLElement>("#link-label")!;
-const alignmentMeter = document.querySelector<HTMLElement>("#link-meter")!;
-const startMarker = document.querySelector<HTMLElement>("#start-marker")!;
-const goalMarker = document.querySelector<HTMLElement>("#goal-marker")!;
-const sliderMarkers = document.querySelector<HTMLElement>("#slider-markers")!;
-const guide = document.querySelector<HTMLElement>("#guide")!;
-const guideTitle = document.querySelector<HTMLElement>("#guide-title")!;
-const guideText = document.querySelector<HTMLElement>("#guide-text")!;
 const message = document.querySelector<HTMLElement>("#stage-message")!;
-const completeCard = document.querySelector<HTMLElement>("#complete-card")!;
+const announcement = document.querySelector<HTMLElement>("#tutorial-announcement")!;
+const hud = createHud(document.querySelector<HTMLCanvasElement>("#hud")!);
 const soundPreference = "foldline.sound";
+const tutorialCompletion = "foldline.tutorial.v1";
+const audio = createAudio();
+let soundLive = false;
+let soundEnabled = readPreference(soundPreference) !== "off";
+
+function readPreference(key:string):string|null{
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function savePreference(key:string, value:string):void{
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // 저장소를 사용할 수 없어도 현재 플레이에는 바로 반영한다.
+  }
+}
 
 interface SlideControl{
   slider:SliderDefinition;
   axis:SlideAxis;
-  marker:HTMLElement;
-  pin:Vector2;
   base:Vector3;
   direction:Vector3;
   target:number;
 }
-
-const statusLabels = {
-  positioning: "발판을 맞추세요",
-  searching: "길이 떨어져 있어요",
-  lift: "높이 발판을 맞추세요",
-  board: "금색 발판에 올라타세요",
-  aligned: "길이 이어졌어요",
-  walking: "여행자가 이동하는 중",
-  crossing: "이어진 길을 건너는 중",
-  climbing: "사다리를 타는 중",
-  complete: "목표에 도착했어요",
-};
-
-const hints = {
-  horizontal: ["움직이는 발판", "청록색 발판을 레일 끝까지 밀어 길을 이으세요."],
-  rotate: ["시점 맞추기", "빈 화면을 좌우로 드래그해 두 길의 끝을 맞추세요."],
-  lower: ["사다리 연결", "금색 발판을 내려 사다리 끝에 맞추세요."],
-  board: ["발판에 올라타기", "금색 발판을 누르면 여행자가 사다리를 타고 내려가요."],
-  raise: ["높이 맞추기", "여행자가 탄 금색 발판을 위로 올려 맞은편 길과 높이를 맞추세요."],
-  verticalView: ["시점 맞추기", "빈 화면을 드래그해 금색 발판과 목표 길의 끝을 맞추세요."],
-  goal: ["목표로 이동", "문이나 발판을 누르면 여행자가 이동해요."],
-} as const;
-
-type Hint = keyof typeof hints;
 
 function makeRenderer():WebGLRenderer|undefined{
   try {
@@ -65,16 +49,18 @@ function makeRenderer():WebGLRenderer|undefined{
   } catch(error){
     console.error(error);
     message.textContent = "3D 화면을 열 수 없어요. 브라우저에서 WebGL 2를 사용할 수 있는지 확인해 주세요.";
-    guide.hidden = true;
-    resetButton.disabled = true;
-    soundButton.disabled = true;
+    hud.resize(viewport.clientWidth, viewport.clientHeight, window.devicePixelRatio || 1);
+    hud.draw({message: message.textContent, resetDisabled: true});
   }
 }
 
-function play(renderer:WebGLRenderer):void{
-  const {scene, surfaces, setFeedback, setSliderOffset, update} = createStageScene(stage);
+function play(renderer:WebGLRenderer, stage:StageDefinition, nextLevel:()=>void):()=>void{
+  const tutorial = stage === tutorialStage;
+  const stageName = tutorial ? "튜토리얼" : "1단계 · 회전 정원";
+  const {scene, surfaces, rotatorHandles, setFeedback, setSliderOffset, setRotatorAngle, update, exit} = createStageScene(stage);
   const character = createCharacter();
-  const audio = createAudio();
+  const listeners = new AbortController();
+  const options = {signal: listeners.signal};
   scene.add(character.root);
   for(const child of scene.children){
     if(child instanceof Light) child.layers.enable(1);
@@ -82,12 +68,14 @@ function play(renderer:WebGLRenderer):void{
 
   const canvas = renderer.domElement;
   canvas.tabIndex = 0;
-  canvas.setAttribute("aria-label", "겹쳐진 길 게임판");
+  canvas.setAttribute("aria-label", stageName + " 게임판");
+  canvas.dataset.stage = tutorial ? "tutorial" : "level-one";
   canvas.setAttribute("aria-describedby", "keyboard-help");
   viewport.append(canvas);
   renderer.setClearColor(0, 0);
   renderer.autoClear = false;
   renderer.shadowMap.enabled = true;
+  renderer.localClippingEnabled = true;
 
   const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
   const focus = new Vector3(...stage.camera.focus);
@@ -95,33 +83,35 @@ function play(renderer:WebGLRenderer):void{
   const pointer = new Vector2();
   const walker = new Walker(stage);
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const startAnchor = new Vector3(...getTilePosition(stage, stage.start)).add(new Vector3(0, 1.26, 0));
-  const goalAnchor = new Vector3(...getTilePosition(stage, stage.goal)).add(new Vector3(0, 1.84, 0));
   const markerProjection = new Vector3();
   const projectionStart = new Vector3();
   const projectionEnd = new Vector3();
-  const sliderAnchor = new Vector3();
   const offsets = new Map<string, number>();
   const sliderControls = new Map<string, SlideControl>();
+  const rotators = stage.rotators ?? [];
+  const rotationTargets = new Map<string, number>();
+  for(const rotator of rotators){
+    offsets.set(rotator.id, rotator.initialYaw);
+    rotationTargets.set(rotator.id, rotator.initialYaw);
+    setRotatorAngle(rotator.id, rotator.initialYaw);
+  }
 
   for(const slider of stage.sliders){
     const axis = slider.axis[1] ? "vertical" : "horizontal";
-    const marker = document.createElement("span");
-    marker.className = "slider-marker";
-    marker.dataset.axis = axis;
-    marker.dataset.tile = slider.tile;
-    marker.textContent = axis === "vertical" ? '↕' : '↔';
-    sliderMarkers.append(marker);
+    const initial = slider.initialOffset ?? slider.distance;
     const direction = new Vector3(...slider.axis);
-    const base = new Vector3(...getTilePosition(stage, slider.tile)).addScaledVector(direction, -slider.distance);
-    sliderControls.set(slider.tile, {slider, axis, marker, pin: new Vector2(), base, direction, target: slider.distance});
-    offsets.set(slider.tile, slider.distance);
-    setSliderOffset(slider.tile, slider.distance);
+    const base = new Vector3(...getTilePosition(stage, slider.tile)).addScaledVector(direction, -initial);
+    sliderControls.set(slider.tile, {slider, axis, base, direction, target: initial});
+    offsets.set(slider.tile, initial);
+    setSliderOffset(slider.tile, initial);
   }
 
   const horizontal = [...sliderControls.values()].find(({axis}):boolean => axis === "horizontal");
   const vertical = [...sliderControls.values()].find(({axis}):boolean => axis === "vertical");
   const liftLink = stage.illusionLinks.find(({a, b}):boolean => a === vertical?.slider.tile || b === vertical?.slider.tile);
+  const entryLink = stage.illusionLinks.find((link):boolean => link !== liftLink);
+  const liftLadder = stage.ladders.find(({lower}):boolean => lower === vertical?.slider.tile);
+  const lookoutLadder = stage.ladders.find((ladder):boolean => ladder !== liftLadder);
   let grabbed:{control:SlideControl; initial:number; previous:number; axis:Vector2}|undefined;
   let yaw = stage.camera.initialYaw;
   let targetYaw = yaw;
@@ -132,15 +122,15 @@ function play(renderer:WebGLRenderer):void{
   let complete = false;
   let messageUntil = 0;
   let nextFootstep = 0;
-  let soundEnabled = true;
-  let soundLive = false;
-  let currentHint:Hint = "horizontal";
-  try {
-    soundEnabled = localStorage.getItem(soundPreference) !== "off";
-  } catch {
-    // 저장소 접근이 제한된 환경에서는 이번 플레이 동안만 설정을 유지한다.
-  }
-
+  let exitTime:number|undefined;
+  let exitHeading = 0;
+  let exitViewYaw = 0;
+  let exitCameraFrom = 0;
+  const exitPosition = new Vector3();
+  const holdDoor = 0.69;
+  const enterDuration = 0.89;
+  let step = 0;
+  let cueStarted = 0;
   function frameCamera():void{
     const radius = 24;
     const ring = radius * Math.cos(stage.camera.elevation);
@@ -162,6 +152,7 @@ function play(renderer:WebGLRenderer):void{
     const pixelRatio = Math.min(window.devicePixelRatio, width < 600 ? 1.5 : 1.75);
     if(pixelRatio !== renderer.getPixelRatio()) renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height, false);
+    hud.resize(width, height, pixelRatio);
   }
 
   function setHover(id:string|null, control?:SlideControl):void{
@@ -180,21 +171,59 @@ function play(renderer:WebGLRenderer):void{
     return (raycaster.intersectObjects(surfaces, false)[0]?.object.userData.tileId as string|undefined) ?? null;
   }
 
-  function sliderAt(x:number, y:number, id:string|null, radius:number = 22):SlideControl|undefined{
-    const direct = id ? sliderControls.get(id) : undefined;
+  function slideTarget():SlideControl|undefined{
+    return step === 0 ? horizontal : step === 4 ? vertical : undefined;
+  }
+
+  function tapTarget():string|undefined{
+    return step === 1 ? lookoutLadder?.upper : step === 3 ? liftLadder?.lower : step === 6 ? stage.goal : undefined;
+  }
+
+  function turnTarget():IllusionLink|undefined{
+    return step === 2 ? entryLink : step === 5 ? liftLink : undefined;
+  }
+
+  function screenPoint(x:number, y:number, z:number):ScreenPoint{
+    const point = markerProjection.set(x, y, z).project(camera);
+    return {x: (point.x + 1) * width / 2, y: (1 - point.y) * height / 2};
+  }
+
+  function hitsTile(x:number, y:number, id:string):boolean{
+    if(tileAt(x, y) === id) return true;
     const bounds = viewport.getBoundingClientRect();
-    let nearest:SlideControl|undefined;
-    let shortest = radius;
-    for(const control of sliderControls.values()){
-      if(control.marker.style.visibility !== "visible") continue;
-      const distance = Math.hypot(x - bounds.left - control.pin.x, y - bounds.top - control.pin.y);
-      if(distance <= shortest){
-        nearest = control;
-        shortest = distance;
-      }
-    }
-    // 구조물이 겹쳐 보이는 시점에서도 손가락 아래의 화면 표식이 우선이다.
-    return nearest && (!direct || shortest <= 16) ? nearest : direct;
+    const center = screenPoint(...getTilePosition(stage, id, offsets));
+    return Math.hypot(x - bounds.left - center.x, y - bounds.top - center.y) <= 22;
+  }
+
+  function makeCue():TutorialCue{
+    const tile = slideTarget()?.slider.tile ?? tapTarget();
+    if(!tile) return {step, outline: []};
+    const [x, y, z] = getTilePosition(stage, tile, offsets);
+    const edge = TILE_SIZE * 0.56;
+    const anchor = screenPoint(x, y, z);
+    const outline = [
+      screenPoint(x - edge, y, z - edge), screenPoint(x + edge, y, z - edge),
+      screenPoint(x + edge, y, z + edge), screenPoint(x - edge, y, z + edge),
+    ].map((point):ScreenPoint => ({x: anchor.x + (point.x - anchor.x) * 1.05, y: anchor.y + (point.y - anchor.y) * 1.12}));
+    return {step, outline, anchor};
+  }
+
+  function updateTutorial(now:number):void{
+    if(!tutorial || complete || isBusy() || grabbed || canvas.classList.contains("is-dragging")) return;
+    const turn = turnTarget();
+    if(turn && connected.includes(turn) && Math.abs(targetYaw - yaw) < 0.001){
+      targetYaw = yaw = yaw + MathUtils.euclideanModulo(turn.yaw - yaw + Math.PI, Math.PI * 2) - Math.PI;
+      frameCamera();
+    }else if(
+      !(step === 0 && horizontal && offsets.get(horizontal.slider.tile) === 0) &&
+      !(step === 1 && walker.tile === lookoutLadder?.upper) &&
+      !(step === 3 && walker.tile === liftLadder?.lower) &&
+      !(step === 4 && vertical && offsets.get(vertical.slider.tile) === vertical.slider.distance)
+    ) return;
+    step++;
+    audio.effect("tutorial");
+    cueStarted = now;
+    announcement.textContent = tutorialSteps[step].text;
   }
 
   function projectSlideAxis(control:SlideControl):Vector2{
@@ -204,8 +233,9 @@ function play(renderer:WebGLRenderer):void{
   }
 
   function beginSlide(x:number, y:number):boolean{
-    const control = sliderAt(x, y, tileAt(x, y));
-    if(!control) return false;
+    if(!tutorial) return rotatorAt(x, y) !== undefined;
+    const control = slideTarget();
+    if(!control || !hitsTile(x, y, control.slider.tile)) return false;
     if(walker.walking || complete) return true;
     const axis = projectSlideAxis(control);
     if(axis.lengthSq() < 1) return true;
@@ -235,8 +265,8 @@ function play(renderer:WebGLRenderer):void{
   }
 
   function nudge(axis:SlideAxis, direction:number):void{
-    const control = axis === "vertical" ? vertical : horizontal;
-    if(!control || grabbed || walker.walking || complete) return;
+    const control = slideTarget();
+    if(!control || control.axis !== axis || grabbed || walker.walking || complete) return;
     control.target = direction > 0 ? 0 : control.slider.distance;
     message.textContent = "";
   }
@@ -261,15 +291,54 @@ function play(renderer:WebGLRenderer):void{
     messageUntil = performance.now() + 2900;
   }
 
-  function syncMovementLock():void{
-    const locked = walker.walking;
-    if(resetButton.disabled === locked) return;
-    resetButton.disabled = locked;
-    canvas.classList.toggle("is-moving", locked);
+  function isBusy():boolean{
+    return walker.walking || (exitTime !== undefined && !complete);
+  }
+
+  function rotatorAt(x:number, y:number):RotatorDefinition|undefined{
+    if(!rotatorHandles.length) return;
+    const rect = canvas.getBoundingClientRect();
+    pointer.set(2 * (x - rect.left) / rect.width - 1, 1 - 2 * (y - rect.top) / rect.height);
+    raycaster.setFromCamera(pointer, camera);
+    const id = raycaster.intersectObjects(rotatorHandles, false)[0]?.object.userData.rotatorId;
+    return rotators.find((rotator):boolean => rotator.id === id);
+  }
+
+  function rotateObject(rotator:RotatorDefinition):void{
+    if(tutorial || isBusy() || complete) return;
+    if(rotator.tiles.includes(walker.tile)){
+      announce("회랑에서 내린 뒤 돌릴 수 있어요.");
+      return;
+    }
+    const angle = rotatorYaw(rotator, offsets);
+    if(angle !== rotationTargets.get(rotator.id)) return;
+    rotationTargets.set(rotator.id, angle - Math.PI / 2);
+    audio.effect("pick");
+  }
+
+  function moveRotators(delta:number):void{
+    for(const rotator of rotators){
+      const angle = rotatorYaw(rotator, offsets);
+      const target = rotationTargets.get(rotator.id)!;
+      if(angle === target) continue;
+      const next = reducedMotion.matches || Math.abs(angle - target) < 0.008 ? target : MathUtils.damp(angle, target, 14, delta);
+      offsets.set(rotator.id, next);
+      setRotatorAngle(rotator.id, next);
+      if(next === target) audio.effect("dock");
+    }
+  }
+
+  function controlAt(x:number, y:number):HudAction|undefined{
+    const rect = canvas.getBoundingClientRect();
+    return hud.controlAt(x - rect.left, y - rect.top, complete);
   }
 
   function goTo(id:string|null):void{
-    if(!id || complete || walker.walking || id === walker.tile) return;
+    if(!id || (tutorial && id !== tapTarget()) || complete || isBusy() || id === walker.tile) return;
+    if(rotators.some((rotator):boolean => rotatorYaw(rotator, offsets) !== rotationTargets.get(rotator.id))){
+      announce("회전이 멈춘 뒤 발판을 눌러 주세요.");
+      return;
+    }
     if(grabbed || [...sliderControls.values()].some(({slider, target}):boolean => Math.abs(offsets.get(slider.tile)! - target) > 0.015)){
       announce("발판이 멈추면 이동할 곳을 눌러 주세요.");
       return;
@@ -281,7 +350,7 @@ function play(renderer:WebGLRenderer):void{
       targetYaw = yaw;
       walker.setRoute(route);
       cancelInput();
-      syncMovementLock();
+      canvas.classList.add("is-moving");
       setHover(null);
     } else {
       announce("이어진 발판만 갈 수 있어요. 화면의 조작 안내를 따라 길을 맞춰 보세요.");
@@ -289,67 +358,60 @@ function play(renderer:WebGLRenderer):void{
   }
 
   function reset():void{
-    if(walker.walking) return;
+    if(tutorial || isBusy()) return;
     cancelInput();
     targetYaw = yaw = stage.camera.initialYaw;
     grabbed = undefined;
     for(const control of sliderControls.values()){
-      const {tile, distance} = control.slider;
-      control.target = distance;
-      offsets.set(tile, distance);
-      setSliderOffset(tile, distance);
+      const {tile, distance, initialOffset = distance} = control.slider;
+      control.target = initialOffset;
+      offsets.set(tile, initialOffset);
+      setSliderOffset(tile, initialOffset);
     }
     walker.reset(offsets);
     connected = [];
     complete = false;
     nextFootstep = 0;
-    completeCard.hidden = true;
+    exitTime = undefined;
+    exit.setOpen(0);
+    character.root.visible = true;
+    for(const rotator of rotators){
+      offsets.set(rotator.id, rotator.initialYaw);
+      rotationTargets.set(rotator.id, rotator.initialYaw);
+      setRotatorAngle(rotator.id, rotator.initialYaw);
+    }
     message.textContent = "";
+    step = 0;
+    cueStarted = performance.now();
+    announcement.textContent = stageName;
     setHover(null);
     frameCamera();
     canvas.focus({preventScroll: true});
   }
 
-  function renderMarker(marker:HTMLElement, anchor:Vector3, visible:boolean):Vector3{
-    marker.style.visibility = visible ? "visible" : "hidden";
-    const point = markerProjection.copy(anchor).project(camera);
-    point.x = (point.x + 1) * width / 2;
-    point.y = (1 - point.y) * height / 2;
-    marker.style.transform = `translate(${point.x}px, ${point.y}px) translate(-50%, -100%)`;
-    return point;
-  }
-
-  function routeTo(tile:string):string[]|null{
-    return findRoute(stage, walker.tile, tile, connected, offsets);
-  }
-
-  function nextHint(horizontalReady:boolean, liftRatio:number):Hint{
-    if(routeTo(stage.goal)) return "goal";
-    if(vertical && walker.tile === vertical.slider.tile) return liftRatio < 0.99 ? "raise" : "verticalView";
-    if(vertical && routeTo(vertical.slider.tile)) return "board";
-    if(stage.ladder && routeTo(stage.ladder.upper)) return "lower";
-    return horizontalReady ? "rotate" : "horizontal";
-  }
-
-  function refreshGuide(hint?:Hint):void{
-    guide.hidden = hint === undefined;
-    if(hint === undefined || hint === currentHint) return;
-    currentHint = hint;
-    guideTitle.textContent = hints[hint][0];
-    guideText.textContent = hints[hint][1];
+  function routeTo(tile:string, links:readonly IllusionLink[] = connected):string[]|null{
+    return findRoute(stage, walker.tile, tile, links, offsets);
   }
 
   function goToNextTarget():void{
-    if(vertical && walker.tile !== vertical.slider.tile && !routeTo(stage.goal) && routeTo(vertical.slider.tile)){
-      goTo(vertical.slider.tile);
-    } else {
-      goTo(stage.goal);
+    if(tutorial){
+      goTo(tapTarget() ?? null);
+      return;
     }
-  }
-
-  function updateSoundButton():void{
-    soundButton.setAttribute("aria-pressed", String(soundEnabled));
-    soundButton.title = soundEnabled ? "소리 끄기" : "소리 켜기";
+    if(routeTo(stage.goal)){
+      goTo(stage.goal);
+      return;
+    }
+    let target = walker.tile;
+    let distance = 1;
+    for(const tile of stage.tiles){
+      const route = routeTo(tile.id);
+      if(route && route.length > distance){
+        target = tile.id;
+        distance = route.length;
+      }
+    }
+    goTo(target);
   }
 
   async function startSound():Promise<void>{
@@ -357,137 +419,164 @@ function play(renderer:WebGLRenderer):void{
     soundLive = await audio.enable() && soundEnabled;
   }
 
-  function activateOnInput(event:Event):void{
-    if(event.target instanceof Node && soundButton.contains(event.target)) return;
-    void startSound();
+  function activateControl(action:HudAction):void{
+    if(action === "sound"){
+      soundEnabled = !soundEnabled;
+      if(soundEnabled) void startSound();
+      else {
+        soundLive = false;
+        audio.mute();
+      }
+      savePreference(soundPreference, soundEnabled ? "on" : "off");
+      announcement.textContent = soundEnabled ? "소리 켜짐" : "음소거";
+    }else if(action === "reset"){
+      reset();
+    }else if(complete){
+      if(tutorial) nextLevel();
+      else reset();
+    }
   }
 
-  soundButton.addEventListener("click", ():void => {
-    soundEnabled = !soundEnabled;
-    if(soundEnabled) void startSound();
-    else {
-      soundLive = false;
-      audio.mute();
-    }
-    try {
-      localStorage.setItem(soundPreference, soundEnabled ? "on" : "off");
-    } catch {
-      // 저장소를 쓸 수 없어도 현재 소리 설정은 적용된다.
-    }
-    updateSoundButton();
-  });
   document.addEventListener("pointerdown", (event):void => {
-    if(event.pointerType === "mouse") activateOnInput(event);
-  });
+    if(event.pointerType === "mouse" && controlAt(event.clientX, event.clientY) !== "sound") void startSound();
+  }, options);
   document.addEventListener("pointerup", (event):void => {
-    if(event.pointerType !== "mouse") activateOnInput(event);
-  });
-  document.addEventListener("keydown", activateOnInput);
-  updateSoundButton();
+    if(event.pointerType !== "mouse" && controlAt(event.clientX, event.clientY) !== "sound") void startSound();
+  }, options);
+  document.addEventListener("keydown", (event):void => {
+    if(event.key.toLowerCase() !== 'm') void startSound();
+  }, options);
 
   const cancelInput = bindInput(canvas, {
-    isLocked: ():boolean => walker.walking,
+    isLocked: ():boolean => isBusy() || complete,
+    controlAt,
+    activateControl,
+    shortcut(key):boolean{
+      const normalized = key.toLowerCase();
+      if(normalized === 'm') activateControl("sound");
+      else if(normalized === 'r') activateControl("reset");
+      else if(complete && (key === "Enter" || key === ' ')) activateControl("continue");
+      else if(!tutorial && key === '1'){
+        const rotator = rotators[0];
+        if(rotator) rotateObject(rotator);
+      }else return false;
+      return true;
+    },
     beginSlide,
     slide: moveSlide,
     endSlide,
     nudge,
     rotate(pixels):void{
-      if(grabbed || complete) return;
+      if(grabbed || complete || (tutorial && !turnTarget())) return;
       targetYaw -= pixels * 0.004;
     },
     stopRotating():void{
-      const turn = MathUtils.euclideanModulo(stage.camera.alignedYaw - targetYaw + Math.PI, Math.PI * 2) - Math.PI;
-      if(Math.abs(turn) < 0.036) targetYaw += turn;
+      const turn = tutorial ? turnTarget() : stage.illusionLinks[0];
+      if(!turn) return;
+      const correction = MathUtils.euclideanModulo(turn.yaw - targetYaw + Math.PI, Math.PI * 2) - Math.PI;
+      if(Math.abs(correction) < 0.036) targetYaw += correction;
     },
-    pick: (x, y):void => goTo(sliderAt(x, y, null, 14)?.slider.tile ?? tileAt(x, y) ?? sliderAt(x, y, null)?.slider.tile ?? null),
-    hover(x, y):void{
-      if(walker.walking || complete){
-        setHover(null);
+    pick(x, y):void{
+      if(!tutorial){
+        const rotator = rotatorAt(x, y);
+        if(rotator) rotateObject(rotator);
+        else goTo(tileAt(x, y));
         return;
       }
-      const id = tileAt(x, y);
-      const control = sliderAt(x, y, id);
-      setHover(control?.slider.tile ?? id, control);
+      const id = tapTarget();
+      if(id && hitsTile(x, y, id)) goTo(id);
+    },
+    hover(x, y):void{
+      if(walker.walking || complete) return;
+      if(!tutorial){
+        setHover(tileAt(x, y));
+        canvas.classList.toggle("is-hovering", !!controlAt(x, y) || !!rotatorAt(x, y) || hovered !== null);
+        return;
+      }
+      const control = slideTarget();
+      const id = control?.slider.tile ?? tapTarget();
+      if(id && hitsTile(x, y, id)) setHover(id, control);
+      else setHover(null);
     },
     clearHover: ():void => setHover(null),
     goToNextTarget,
-  });
-  resetButton.addEventListener("click", reset);
-  replayButton.addEventListener("click", reset);
-  new ResizeObserver(resize).observe(viewport);
+  }, listeners.signal);
+  const observer = new ResizeObserver(resize);
+  observer.observe(viewport);
   resize();
   frameCamera();
+  announcement.textContent = tutorial ? stageName + ". " + tutorialSteps[step].text : stageName + ". 다이얼을 눌러 회랑을 오른쪽으로 돌리세요.";
+  canvas.focus({preventScroll: true});
 
   let previousTime = performance.now();
   renderer.setAnimationLoop((now):void => {
     const delta = MathUtils.clamp((now - previousTime) / 1000, 0, 0.05);
     previousTime = now;
-    if(!walker.walking){
+    if(!isBusy() && !complete){
       if(!grabbed){
         yaw = reducedMotion.matches ? targetYaw : MathUtils.damp(yaw, targetYaw, 16, delta);
         if(Math.abs(yaw - targetYaw) < 0.0001) yaw = targetYaw;
         frameCamera();
       }
       moveSliders(delta);
+      moveRotators(delta);
     }
 
     const previousLinks = connected;
-    let entryProgress = 1;
-    let liftProgress = 1;
-    connected = stage.illusionLinks.filter((link):boolean => {
-      const alignment = getIllusionAlignment(getShiftedIllusionLink(stage, link, offsets), camera, width, height);
-      if(link === liftLink) liftProgress = alignment.progress;
-      else entryProgress = Math.min(entryProgress, alignment.progress);
-      return alignment.connected;
-    });
+    connected = stage.illusionLinks.filter((link):boolean => canProjectIllusion(stage, link, offsets) &&
+      getIllusionAlignment(getShiftedIllusionLink(stage, link, offsets), camera, width, height).connected);
     if(connected.some((link):boolean => !previousLinks.includes(link))){
       message.textContent = "";
       audio.effect("connect");
     }
-    if(walker.advance(delta, connected, offsets) === "blocked") announce("길이 다시 벌어졌어요. 끝을 맞춘 뒤 발판을 선택하세요.");
-    syncMovementLock();
-    if(walker.walking && now >= nextFootstep){
+    if(exitTime === undefined && walker.advance(delta, connected, offsets) === "blocked") announce("길이 다시 벌어졌어요. 발판을 맞춘 뒤 다시 눌러 보세요.");
+    if(!walker.walking && walker.tile === stage.goal && exitTime === undefined){
+      exitTime = 0;
+      exitHeading = walker.heading;
+      exitCameraFrom = yaw;
+      const facing = exit.heading + Math.PI;
+      const correction = MathUtils.euclideanModulo(facing - yaw + Math.PI, Math.PI * 2) - Math.PI;
+      exitViewYaw = Math.abs(correction) > 1.28 ? yaw + correction - Math.sign(correction) * 0.42 : yaw;
+      exitPosition.copy(exit.start);
+      message.textContent = "";
+      audio.effect("door");
+    }
+    if(exitTime !== undefined && !complete){
+      exitTime += delta;
+      exit.setOpen(MathUtils.smoothstep(exitTime, 0.12, holdDoor));
+      yaw = targetYaw = MathUtils.lerp(exitCameraFrom, exitViewYaw, MathUtils.smoothstep(exitTime, 0, holdDoor));
+      frameCamera();
+      exitPosition.lerpVectors(exit.start, exit.end, MathUtils.smoothstep(exitTime, holdDoor, holdDoor + enterDuration));
+      if(exitTime >= holdDoor + enterDuration){
+        character.root.visible = false;
+        complete = true;
+        if(tutorial) savePreference(tutorialCompletion, "complete");
+        announcement.textContent = tutorial ? "튜토리얼 완료. Enter 키로 1단계를 시작하세요." : "1단계 완료. Enter 키로 다시 시작하세요.";
+        audio.effect("complete");
+      }
+    }
+    const entering = exitTime !== undefined && exitTime >= holdDoor && !complete;
+    canvas.classList.toggle("is-moving", isBusy());
+    if((walker.walking || entering) && now >= nextFootstep){
       audio.effect(walker.climbing ? "climb" : "step");
       nextFootstep = now + (walker.climbing ? 265 : 285);
     }
-    if(!complete && walker.tile === stage.goal){
-      complete = true;
-      completeCard.hidden = false;
-      message.textContent = "";
-      audio.effect("complete");
-      replayButton.focus({preventScroll: true});
-    }
 
-    const liftRatio = vertical ? offsets.get(vertical.slider.tile)! / vertical.slider.distance : 1;
-    const hint = complete || walker.walking ? undefined : nextHint(!horizontal || isDocked(horizontal.slider, offsets), liftRatio);
-    const status = complete ? "complete" : walker.climbing ? "climbing" : walker.crossing ? "crossing" :
-      walker.walking ? "walking" : hint === "goal" ? "aligned" : hint === "horizontal" ? "positioning" :
-      hint === "board" ? "board" : hint === "lower" || hint === "raise" ? "lift" : "searching";
-    if(alignmentPanel.dataset.state !== status){
-      alignmentPanel.dataset.state = status;
-      alignmentLabel.textContent = statusLabels[status];
-      if(status === "aligned" || status === "crossing") message.textContent = "";
-    }
+    updateTutorial(now);
     if(message.textContent && now > messageUntil) message.textContent = "";
-    const progress = hint === "horizontal" && horizontal ? 1 - offsets.get(horizontal.slider.tile)! / horizontal.slider.distance :
-      hint === "lower" ? 1 - liftRatio : hint === "raise" ? liftRatio : hint === "verticalView" ? liftProgress : hint === "rotate" ? entryProgress : 1;
-    alignmentMeter.style.transform = `scaleX(${progress})`;
-    refreshGuide(hint);
-    renderMarker(startMarker, startAnchor, !complete && walker.tile === stage.start && !walker.walking);
-    renderMarker(goalMarker, goalAnchor, !complete);
-    for(const control of sliderControls.values()){
-      const {slider, marker, base, direction, pin} = control;
-      sliderAnchor.copy(base).addScaledVector(direction, offsets.get(slider.tile)!);
-      sliderAnchor.y += walker.tile === slider.tile ? 1.3 : 0.52;
-      const point = renderMarker(marker, sliderAnchor, !complete && !walker.walking);
-      pin.set(point.x, point.y - 14);
-      marker.dataset.docked = String(isDocked(slider, offsets) || control === vertical && !!liftLink && connected.includes(liftLink));
-      marker.dataset.active = String(grabbed?.control === control);
-    }
+    const cue = tutorial && !isBusy() && !complete ? makeCue() : undefined;
+    const instruction = !tutorial && !isBusy() && !complete ?
+      (connected.length ? "이어진 회랑을 따라 문으로 가세요." :
+        stage.illusionLinks.some((link):boolean => canProjectIllusion(stage, link, offsets)) ? "시점을 돌려 두 길의 끝을 맞추세요." :
+          "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요.") : undefined;
+    hud.draw({cue, complete, message: message.textContent, muted: !soundEnabled, time: now - cueStarted, reducedMotion: reducedMotion.matches,
+      stageName, resetDisabled: tutorial || isBusy(), nextLevel: tutorial, instruction});
 
     setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null);
     update(now / 1000, complete);
-    character.pose(walker.position, walker.heading, walker.walking, walker.crossing, delta, now / 1000, walker.climbing, walker.climbPhase);
+    const headingDelta = MathUtils.euclideanModulo(exit.heading - exitHeading + Math.PI, Math.PI * 2) - Math.PI;
+    const heading = exitTime === undefined ? walker.heading : exitHeading + headingDelta * MathUtils.smoothstep(exitTime, 0, 0.32);
+    character.pose(exitTime === undefined ? walker.position : exitPosition, heading, walker.walking || entering, walker.crossing, delta, now / 1000, walker.climbing, walker.climbPhase);
     renderer.clear();
     renderer.render(scene, camera);
     if(walker.crossing){
@@ -498,7 +587,30 @@ function play(renderer:WebGLRenderer):void{
       camera.layers.set(0);
     }
   });
+
+  return ():void => {
+    cancelInput();
+    listeners.abort();
+    observer.disconnect();
+    renderer.setAnimationLoop(null);
+    scene.traverse((object):void => {
+      if(object instanceof Mesh){
+        object.geometry.dispose();
+        if(Array.isArray(object.material)) for(const material of object.material) material.dispose();
+        else object.material.dispose();
+      }
+      if(object instanceof Light && "shadow" in object) (object as import("three").DirectionalLight).shadow.dispose();
+    });
+    renderer.renderLists.dispose();
+  };
 }
 
 const renderer = makeRenderer();
-if(renderer) play(renderer);
+if(renderer){
+  let unmount:()=>void;
+  function loadLevel(stage:StageDefinition):void{
+    unmount?.();
+    unmount = play(renderer!, stage, ():void => loadLevel(levelOne));
+  }
+  loadLevel(readPreference(tutorialCompletion) === "complete" ? levelOne : tutorialStage);
+}

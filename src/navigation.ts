@@ -1,5 +1,5 @@
 import {Vector3, type OrthographicCamera} from "three";
-import {isDocked, shiftTilePoint, type IllusionLink, type Position, type StageDefinition} from "./stage";
+import {isDocked, isRotatorAligned, shiftTilePoint, type IllusionLink, type Position, type StageDefinition} from "./stage";
 
 const CONNECT_DISTANCE = 4;
 
@@ -13,12 +13,26 @@ function projectEndpoint(center:Position, halfEdge:Position, sign:number, camera
   return new Vector3(center[0] + halfEdge[0] * sign, center[1] + halfEdge[1] * sign, center[2] + halfEdge[2] * sign).project(camera);
 }
 
+function shiftedHalfEdge(stage:StageDefinition, tile:string, edge:Position, half:Position, shifted:Position, offsets:ReadonlyMap<string, number>):Position{
+  const endpoint = shiftTilePoint(stage, tile, [edge[0] + half[0], edge[1] + half[1], edge[2] + half[2]], offsets);
+  return [endpoint[0] - shifted[0], endpoint[1] - shifted[1], endpoint[2] - shifted[2]];
+}
+
 export function getShiftedIllusionLink(stage:StageDefinition, link:IllusionLink, offsets:ReadonlyMap<string, number>):IllusionLink{
+  const aEdge = shiftTilePoint(stage, link.a, link.aEdge, offsets);
+  const bEdge = shiftTilePoint(stage, link.b, link.bEdge, offsets);
   return {
     ...link,
-    aEdge: shiftTilePoint(stage, link.a, link.aEdge, offsets),
-    bEdge: shiftTilePoint(stage, link.b, link.bEdge, offsets),
+    aEdge, bEdge,
+    aHalfEdge: shiftedHalfEdge(stage, link.a, link.aEdge, link.aHalfEdge, aEdge, offsets),
+    bHalfEdge: shiftedHalfEdge(stage, link.b, link.bEdge, link.bHalfEdge, bEdge, offsets),
   };
+}
+
+export function canProjectIllusion(stage:StageDefinition, link:IllusionLink, offsets:ReadonlyMap<string, number>):boolean{
+  if(!link.rotation) return true;
+  const rotator = stage.rotators?.find(({id}):boolean => id === link.rotation?.id);
+  return !!rotator && isRotatorAligned(rotator, link.rotation.yaw, offsets);
 }
 
 export function getIllusionAlignment(link:IllusionLink, camera:OrthographicCamera, viewportWidth:number, viewportHeight:number):IllusionAlignment{
@@ -41,10 +55,15 @@ export function getIllusionAlignment(link:IllusionLink, camera:OrthographicCamer
 }
 
 export function areEndpointsDocked(stage:StageDefinition, from:string, to:string, offsets:ReadonlyMap<string, number>):boolean{
-  return stage.sliders.every((slider):boolean => {
+  const isEdge = ([a, b]:readonly [string, string]):boolean => (a === from && b === to) || (b === from && a === to);
+  if(!stage.sliders.every((slider):boolean => {
     if(isDocked(slider, offsets)) return true;
     if(slider.tile === from || slider.tile === to) return false;
-    return !slider.connects.some(([a, b]):boolean => (a === from && b === to) || (b === from && a === to));
+    return !slider.connects.some(isEdge);
+  })) return false;
+  return (stage.rotators ?? []).every((rotator):boolean => {
+    const docks = rotator.docks.filter(({edges}):boolean => edges.some(isEdge));
+    return !docks.length || docks.some(({yaw}):boolean => isRotatorAligned(rotator, yaw, offsets));
   });
 }
 
@@ -64,6 +83,11 @@ export function findRoute(stage:StageDefinition, from:string, to:string, activeL
   for(const [a, b] of stage.physicalEdges) connectPhysical(a, b);
   for(const slider of stage.sliders){
     for(const [a, b] of slider.connects) connectPhysical(a, b);
+  }
+  for(const rotator of stage.rotators ?? []){
+    for(const {edges} of rotator.docks){
+      for(const [a, b] of edges) connectPhysical(a, b);
+    }
   }
   for(const {a, b} of activeLinks) connect(a, b);
 

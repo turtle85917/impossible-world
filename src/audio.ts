@@ -1,4 +1,4 @@
-type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete";
+type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete"|"tutorial"|"door";
 type SoundNote = readonly [midi:number, duration:number, volume:number, delay?:number, waveform?:OscillatorType];
 
 interface GameAudio{
@@ -8,6 +8,8 @@ interface GameAudio{
 }
 
 const effects:Record<AudioEffect, readonly SoundNote[]> = {
+  tutorial: [[74, 0.15, 0.045], [81, 0.22, 0.038, 0.072]],
+  door: [[48, 0.37, 0.045, 0, "triangle"], [60, 0.32, 0.023, 0.14]],
   pick: [[69, 0.13, 0.038]],
   step: [[46, 0.085, 0.022, 0, "triangle"]],
   climb: [[53, 0.12, 0.028, 0, "triangle"], [63, 0.09, 0.014, 0.018]],
