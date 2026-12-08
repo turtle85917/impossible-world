@@ -116,7 +116,7 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
 
   function settingsBounds():{x:number; y:number}{
     const margin = Math.min(34, Math.max(14, width * 0.027));
-    return {x: width - margin - 100, y: margin};
+    return {x: width - margin - 46, y: margin};
   }
 
   function select(index:number):void{

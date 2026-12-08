@@ -27,7 +27,7 @@ interface HudState{
   reducedMotion?:boolean;
   stageName?:string;
   resetDisabled?:boolean;
-  completionName?:string;
+  nextLevel?:boolean;
   instruction?:string;
   levelNumber?:number;
   levelTitle?:string;
@@ -53,6 +53,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
   const hand = new Path2D("M-5 24 L-17 11 Q-20 6 -16 3 Q-13 1 -8 5 L-4 8 L-4 -17 Q-4 -23 1 -23 Q7 -23 7 -17 L7 -4 Q12 -8 16 -2 Q22 -4 24 3 Q30 3 30 10 L29 19 Q28 26 23 29 L23 34 L0 34 L0 29 Z");
   let width = 0;
   let height = 0;
+  let nextAvailable = false;
 
   function resize(nextWidth:number, nextHeight:number, ratio:number):void{
     width = nextWidth;
@@ -78,7 +79,8 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
   }
 
   function bounds(action:HudAction):ButtonBounds{
-    if(action === "continue") return {x: (width - 150) / 2, y: height / 2 + 30, w: 150, h: 44};
+    if(action === "continue") return nextAvailable ? {x: (width - 262) / 2, y: height / 2 + 30, w: 126, h: 44} : {x: (width - 150) / 2, y: height / 2 + 30, w: 150, h: 44};
+    if(action === "next") return {x: (width - 262) / 2 + 136, y: height / 2 + 30, w: 126, h: 44};
     if(action === "levels"){
       const margin = Math.min(34, Math.max(14, width * 0.027));
       return {x: width - margin - 204, y: margin, w: 94, h: 46};
@@ -89,6 +91,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
 
   function controlAt(x:number, y:number, complete:boolean, levelsEnabled:boolean):HudAction|undefined{
     const actions:HudAction[] = complete ? ["settings", "reset", "continue"] : ["settings", "reset"];
+    if(complete && nextAvailable) actions.push("next");
     if(levelsEnabled) actions.push("levels");
     return actions.find((action):boolean => {
       const b = bounds(action);
@@ -98,7 +101,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
 
   function button(action:HudAction, glyph:string, disabled:boolean = false):void{
     const {x, y, w, h} = bounds(action);
-    const dark = action === "continue";
+    const dark = action === "continue" || action === "next";
     ctx.globalAlpha = disabled ? 0.5 : 1;
     panel(x, y, w, h, dark ? "#493b64" : "#fffdf6ee");
     label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", action === "levels" ? "700 12px system-ui" : dark ? "700 14px system-ui" : "700 25px system-ui", w - 12);
@@ -188,7 +191,8 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     label(text, width / 2, y + 38, "#362c42", "700 13px system-ui", w - 24);
   }
 
-  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, resetDisabled, completionName, instruction, levelNumber, levelTitle, entryTime = 0, levelsEnabled}:HudState):void{
+  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, resetDisabled, nextLevel, instruction, levelNumber, levelTitle, entryTime = 0, levelsEnabled}:HudState):void{
+    nextAvailable = !!nextLevel;
     ctx.clearRect(0, 0, width, height);
     const safeBottom = parseFloat(getComputedStyle(canvas).paddingBottom) || 14;
     if(cue) drawCue(cue, time, reducedMotion, safeBottom);
@@ -222,9 +226,10 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       const w = Math.min(280, width - 32);
       panel(0, 0, width, height, "rgba(21, 15, 33, 0.36)", 0);
       panel((width - w) / 2, height / 2 - 92, w, 184, "#fffaf1");
-      label((completionName ?? stageName ?? "스테이지") + " 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui", w - 20);
+      label("스테이지 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui", w - 20);
       label("여행자가 문에 도착했어요.", width / 2, height / 2 - 18, "#665776", "600 13px system-ui");
       button("continue", "레벨 선택");
+      if(nextAvailable) button("next", "다음 레벨");
     }
     button("settings", "⚙");
     button("reset", '↺', resetDisabled);

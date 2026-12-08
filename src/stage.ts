@@ -1,4 +1,5 @@
 export const TILE_SIZE = 1.2;
+export const LADDER_RUNG_OFFSET = 0.21;
 
 export type Position = readonly [number, number, number];
 type TilePair = readonly [string, string];
@@ -18,6 +19,7 @@ export interface IllusionLink{
   aHalfEdge:Position;
   bHalfEdge:Position;
   rotation?:{id:string; yaw:number;};
+  slider?:{tile:string; offset:number;};
 }
 
 export interface SliderDefinition{
@@ -26,6 +28,8 @@ export interface SliderDefinition{
   distance:number;
   initialOffset?:number;
   connects:readonly TilePair[];
+  stops?:readonly number[];
+  docks?:readonly {offset:number; edges:readonly TilePair[]}[];
 }
 
 export interface LadderDefinition{
@@ -34,6 +38,7 @@ export interface LadderDefinition{
   top:Position;
   bottom:Position;
   heading:number;
+  climbFromOutside?:boolean;
 }
 
 export interface RotatorDefinition{
@@ -63,8 +68,8 @@ export interface StageDefinition{
   };
 }
 
-export function isDocked(slider:SliderDefinition, offsets:ReadonlyMap<string, number>):boolean{
-  return Math.abs(offsets.get(slider.tile) ?? slider.initialOffset ?? slider.distance) <= 0.015;
+export function isDocked(slider:SliderDefinition, offsets:ReadonlyMap<string, number>, dock:number = 0):boolean{
+  return Math.abs((offsets.get(slider.tile) ?? slider.initialOffset ?? slider.distance) - dock) <= 0.015;
 }
 
 export function rotatorYaw(rotator:RotatorDefinition, offsets?:ReadonlyMap<string, number>):number{

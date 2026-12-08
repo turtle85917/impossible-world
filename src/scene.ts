@@ -22,7 +22,7 @@ import {
   type Material,
   type Object3D,
 } from "three";
-import {TILE_SIZE, type IllusionLink, type LadderDefinition, type Position, type RotatorDefinition, type SliderDefinition, type StageDefinition, type TileDefinition} from "./stage";
+import {LADDER_RUNG_OFFSET, TILE_SIZE, type IllusionLink, type LadderDefinition, type Position, type RotatorDefinition, type SliderDefinition, type StageDefinition, type TileDefinition} from "./stage";
 
 const SLAB_HEIGHT = 0.27;
 const MARK_CLEARANCE = 0.01;
@@ -182,6 +182,9 @@ function sliderGuide(scene:Scene, origin:Vector3, slider:SliderDefinition, exitE
     for(const x of [-0.46, 0.46]){
       block(guide, 0.066, Math.abs(end) + 0.1, 0.066, rail, x, end / 2 - 0.24, 0.69);
       for(const y of [-0.19, end - 0.25]) block(guide, 0.135, 0.115, 0.13, stop, x, y, 0.69);
+      for(const offset of slider.stops?.slice(1, -1) ?? []){
+        block(guide, 0.135, 0.115, 0.13, stop, x, offset * slider.axis[1] - 0.25, 0.69);
+      }
     }
     block(guide, 1.05, 0.10, 0.19, rail, 0, -0.36, 0.65);
     return;
@@ -195,6 +198,9 @@ function sliderGuide(scene:Scene, origin:Vector3, slider:SliderDefinition, exitE
     for(const x of [-0.37, slider.distance + 0.37]) block(guide, 0.12, 0.134, 0.155, stop, x, -0.326, z);
   }
   block(guide, 0.17, 0.12, 0.84, rail, 0.08, -0.412, 0);
+  for(const offset of slider.stops?.slice(1, -1) ?? []){
+    block(guide, 0.12, 0.115, 0.84, stop, offset, -0.36, 0);
+  }
 }
 
 function buildLadder(scene:Scene, ladder:LadderDefinition):void{
@@ -202,7 +208,7 @@ function buildLadder(scene:Scene, ladder:LadderDefinition):void{
   group.name = "ladder";
   group.position.set(...ladder.bottom);
   group.rotation.y = ladder.heading;
-  group.translateZ(0.21);
+  group.translateZ(LADDER_RUNG_OFFSET);
   scene.add(group);
   const height = ladder.top[1] - ladder.bottom[1];
   const rail = stone("#875a3d");
@@ -590,26 +596,33 @@ export function createStageScene(stage:StageDefinition):StageScene{
   for(const slider of stage.sliders) setSliderOffset(slider.tile, slider.initialOffset ?? slider.distance);
 
   const railMarker = stone("#69a696");
+  const railMarkedSides = new Set<string>();
   for(const slider of stage.sliders){
     if(Math.abs(slider.axis[1]) > 0.5) continue;
-    for(const [a, b] of slider.connects){
-      for(const [id, toward] of [[a, b], [b, a]]){
-        const group = tileGroups.get(id);
-        const center = tilePositions.get(id);
-        const neighbor = tilePositions.get(toward);
-        if(!group || !center || !neighbor) continue;
-        const direction = new Vector3(neighbor[0] - center[0], 0, neighbor[2] - center[2]).normalize();
-        const tangent = new Vector3(-direction.z, 0, direction.x);
-        for(const offset of [-0.23, 0.23]){
-          const pin = direction.clone().multiplyScalar(0.49).addScaledVector(tangent, offset);
-          const mark = block(group, 0.125, 0.008, 0.045, railMarker, pin.x, MARK_CLEARANCE, pin.z);
-          mark.rotation.y = Math.atan2(direction.x, direction.z);
-          mark.castShadow = false;
+    const axis = new Vector3(...slider.axis);
+    for(const {offset, edges} of [{offset: 0, edges: slider.connects}, ...slider.docks ?? []]){
+      for(const [a, b] of edges){
+        for(const [id, toward] of [[a, b], [b, a]]){
+          if(rotatorByTile.has(id)) continue;
+          const group = tileGroups.get(id)!;
+          const direction = new Vector3(...tilePositions.get(toward)!).sub(new Vector3(...tilePositions.get(id)!));
+          direction.addScaledVector(axis, id === slider.tile ? -offset : offset).setY(0).normalize();
+          const side = id + ":" + Math.atan2(direction.x, direction.z).toFixed(4);
+          if(railMarkedSides.has(side)) continue;
+          railMarkedSides.add(side);
+          const tangent = new Vector3(-direction.z, 0, direction.x);
+          for(const lateral of [-0.23, 0.23]){
+            const pin = direction.clone().multiplyScalar(0.49).addScaledVector(tangent, lateral);
+            const mark = block(group, 0.125, 0.008, 0.045, railMarker, pin.x, MARK_CLEARANCE, pin.z);
+            mark.rotation.y = Math.atan2(direction.x, direction.z);
+            mark.castShadow = false;
+          }
         }
       }
     }
   }
   const seamMarks = new Map<IllusionLink, SeamMark>();
+  const pinsByEdge = new Map<string, Mesh[]>();
   const endFaceCounts = new Map<BoxGeometry["groups"][number], number>();
   for(const link of stage.illusionLinks){
     const {a, b, aEdge, bEdge} = link;
@@ -635,6 +648,14 @@ export function createStageScene(stage:StageDefinition):StageScene{
         endFaces.push(endFace);
         endFaceCounts.set(endFace, endFace.count);
       }
+      const key = id + ":" + side;
+      const existingPins = pinsByEdge.get(key);
+      if(existingPins){
+        if(atLift) liftPins.push(...existingPins);
+        continue;
+      }
+      const pins:Mesh[] = [];
+      pinsByEdge.set(key, pins);
       const cross = new Vector3(-direction.z, 0, direction.x);
       for(const index of [-1, 0, 1]){
         const pin = direction.clone().multiplyScalar(TILE_SIZE * 0.41).addScaledVector(cross, index * 0.17);
@@ -642,6 +663,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
         mark.rotation.y = Math.atan2(direction.x, direction.z);
         mark.castShadow = false;
         mark.receiveShadow = false;
+        pins.push(mark);
         if(atLift) liftPins.push(mark);
       }
     }
@@ -676,11 +698,16 @@ export function createStageScene(stage:StageDefinition):StageScene{
       visual.accent.emissiveIntensity = id === activeSlider ? 0.42 : id === hovered ? 0.21 : visual.offset === 0 ? 0.14 : 0.05;
     }
     for(const [face, count] of endFaceCounts) face.count = count;
-    for(const {edges} of seamMarks.values()) for(const edge of edges) edge.visible = true;
+    for(const {edges, liftPins} of seamMarks.values()){
+      for(const edge of edges) edge.visible = true;
+      for(const pin of liftPins) pin.visible = true;
+    }
     for(const [link, {material, idleColor, activeColor, endFaces, edges, liftPins}] of seamMarks){
       const aligned = activeLinks.includes(link);
-      for(const pin of liftPins) pin.visible = !aligned;
-      if(aligned) for(const edge of edges) edge.visible = false;
+      if(aligned){
+        for(const pin of liftPins) pin.visible = false;
+        for(const edge of edges) edge.visible = false;
+      }
       material.color.set(aligned ? activeColor : idleColor);
       // 이음매가 열리면 단면이 뒤쪽 발판의 윗면을 가리지 않게 한다.
       if(aligned) for(const face of endFaces) face.count = 0;

@@ -2,12 +2,12 @@ import {Light, MathUtils, Mesh, OrthographicCamera, Raycaster, Vector2, Vector3,
 import {createAudio, type AudioVolumes} from "./audio";
 import {createCharacter} from "./character";
 import {bindInput, type HudAction, type SlideAxis} from "./input";
-import {canProjectIllusion, findRoute, getIllusionAlignment, getShiftedIllusionLink} from "./navigation";
+import {areEndpointsDocked, canProjectIllusion, findRoute, getIllusionAlignment, getShiftedIllusionLink} from "./navigation";
 import {createStageScene} from "./scene";
 import {levels, playableCount, type Level} from "./levels";
 import {showSelection} from "./selection";
 import {createSettings} from "./settings";
-import {getTilePosition, isDocked, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition} from "./stage";
+import {getTilePosition, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition} from "./stage";
 import {Walker} from "./walk";
 import {createHud, tutorialSteps, type ScreenPoint, type TutorialCue} from "./tutorial";
 import "./style.css";
@@ -75,7 +75,7 @@ function makeRenderer():WebGLRenderer|undefined{
   }
 }
 
-function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
+function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()=>void):()=>void{
   const stage = level.stage!;
   audio.setTheme(level.theme);
   const tutorial = level.id === "tutorial";
@@ -142,6 +142,8 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
   let width = 1;
   let height = 1;
   let connected:IllusionLink[] = [];
+  let audibleLinks:readonly IllusionLink[] = [];
+  let audibleDocks:Set<SliderDefinition["connects"][number]>|undefined;
   let hovered:string|null = null;
   let complete = false;
   let messageUntil = 0;
@@ -283,9 +285,12 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
     if(!grabbed) return;
     const {control, previous} = grabbed;
     grabbed = undefined;
+    const {stops, distance} = control.slider;
     if(!commit) control.target = previous;
+    else if(stops?.length) control.target = stops.reduce((nearest, stop):number =>
+      Math.abs(stop - control.target) < Math.abs(nearest - control.target) ? stop : nearest);
     else if(control.target < 0.3) control.target = 0;
-    else if(control.slider.distance - control.target < 0.2) control.target = control.slider.distance;
+    else if(distance - control.target < 0.2) control.target = distance;
     setHover(null);
   }
 
@@ -294,7 +299,10 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
       .sort((a, b):number => new Vector3(...getTilePosition(stage, a.slider.tile, offsets)).distanceToSquared(walker.position) -
         new Vector3(...getTilePosition(stage, b.slider.tile, offsets)).distanceToSquared(walker.position))[0];
     if(!control || control.axis !== axis || grabbed || walker.walking || complete) return;
-    control.target = direction > 0 ? 0 : control.slider.distance;
+    const {stops, distance} = control.slider;
+    if(stops?.length){
+      control.target = stops[stops.indexOf(control.target) - direction] ?? control.target;
+    }else control.target = direction > 0 ? 0 : distance;
     message.textContent = "";
   }
 
@@ -302,14 +310,9 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
     for(const {slider, target} of sliderControls.values()){
       const current = offsets.get(slider.tile)!;
       if(current === target) continue;
-      const wasDocked = isDocked(slider, offsets);
       const next = reducedMotion.matches || Math.abs(current - target) < 0.008 ? target : MathUtils.damp(current, target, 23, delta);
       offsets.set(slider.tile, next);
       setSliderOffset(slider.tile, next);
-      if(!wasDocked && isDocked(slider, offsets)){
-        message.textContent = "";
-        audio.effect("dock");
-      }
     }
   }
 
@@ -351,8 +354,43 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
       const next = reducedMotion.matches || Math.abs(angle - target) < 0.008 ? target : MathUtils.damp(angle, target, 14, delta);
       offsets.set(rotator.id, next);
       setRotatorAngle(rotator.id, next);
-      if(next === target) audio.effect("dock");
     }
+  }
+
+  function updateConnectionAudio():void{
+    const docked = new Set<SliderDefinition["connects"][number]>();
+    function addDockedEdges(edges:SliderDefinition["connects"]):void{
+      for(const edge of edges){
+        if(areEndpointsDocked(stage, edge[0], edge[1], offsets)) docked.add(edge);
+      }
+    }
+    for(const {slider, target} of sliderControls.values()){
+      if(offsets.get(slider.tile) !== target) continue;
+      addDockedEdges(slider.connects);
+      for(const {edges} of slider.docks ?? []) addDockedEdges(edges);
+    }
+    for(const {id, docks} of rotators){
+      if(offsets.get(id) !== rotationTargets.get(id)) continue;
+      for(const {edges} of docks) addDockedEdges(edges);
+    }
+
+    audibleDocks ??= docked;
+    for(const id of audibleDocks) if(!docked.has(id)) audibleDocks.delete(id);
+    audibleLinks = audibleLinks.filter((link):boolean => connected.includes(link));
+    if(grabbed || canvas.classList.contains("is-dragging") || exitTime !== undefined) return;
+    if([...docked].some((edge):boolean => !audibleDocks!.has(edge) && !!routeTo(edge[0], []))){
+      message.textContent = "";
+      audio.effect("dock");
+    }
+    audibleDocks = docked;
+    if(Math.abs(targetYaw - yaw) >= 0.001 ||
+      [...sliderControls.values()].some(({slider, target}):boolean => offsets.get(slider.tile) !== target) ||
+      rotators.some(({id}):boolean => offsets.get(id) !== rotationTargets.get(id))) return;
+    if(connected.some((link):boolean => !audibleLinks.includes(link) && (!!routeTo(link.a, []) || !!routeTo(link.b, [])))){
+      message.textContent = "";
+      audio.effect("connect");
+    }
+    audibleLinks = connected;
   }
 
   function controlAt(x:number, y:number):HudAction|undefined{
@@ -397,6 +435,8 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
     }
     walker.reset(offsets);
     connected = [];
+    audibleLinks = [];
+    audibleDocks = undefined;
     complete = false;
     nextFootstep = 0;
     exitTime = undefined;
@@ -454,6 +494,9 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
     }else if(action === "reset"){
       playEffect("button");
       reset();
+    }else if(action === "next" && complete && onNext){
+      playEffect("button");
+      onNext();
     }else if(complete){
       playEffect("button");
       onSelect();
@@ -479,9 +522,10 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
       if(normalized === 'm') activateControl("settings");
       else if(normalized === 'r') activateControl("reset");
       else if(complete && (key === "Enter" || key === ' ')) activateControl("continue");
-      else if(!tutorial && key === '1'){
-        const rotator = rotators[0];
+      else if(!tutorial && /^[1-9]$/.test(key)){
+        const rotator = rotators[Number(key) - 1];
         if(rotator) rotateObject(rotator);
+        else return false;
       }else return false;
       return true;
     },
@@ -548,13 +592,9 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
       moveRotators(delta);
     }
 
-    const previousLinks = connected;
     connected = stage.illusionLinks.filter((link):boolean => canProjectIllusion(stage, link, offsets) &&
       getIllusionAlignment(getShiftedIllusionLink(stage, link, offsets), camera, width, height).connected);
-    if(connected.some((link):boolean => !previousLinks.includes(link))){
-      message.textContent = "";
-      audio.effect("connect");
-    }
+    updateConnectionAudio();
     if(exitTime === undefined && walker.advance(delta, connected, offsets) === "blocked") announce("길이 다시 벌어졌어요. 발판을 맞춘 뒤 다시 눌러 보세요.");
     if(!walker.walking && walker.tile === stage.goal && exitTime === undefined){
       exitTime = 0;
@@ -593,12 +633,13 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void):()=>void{
     if(message.textContent && now > messageUntil) message.textContent = "";
     const cue = tutorial && !isBusy() && !complete ? makeCue() : undefined;
     const instruction = !tutorial && !isBusy() && !complete ?
-      (level.id === "level-two" ? connected.length ? "이어진 회랑을 따라 문으로 가세요." :
-        stage.illusionLinks.some((link):boolean => canProjectIllusion(stage, link, offsets)) ? "시점을 돌려 두 길의 끝을 맞추세요." :
-          "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요." :
-        connected.length ? "이어진 발판을 따라 이동하세요." : "발판을 밀고 사다리를 이용해 길의 끝을 맞추세요.") : undefined;
+      (levels.indexOf(level) >= 3 ? connected.length ? "이어진 구간을 건너 다음 연결을 찾으세요." : "발판과 회전 회랑, 시점을 조합해 길을 찾으세요." :
+        level.id === "level-two" ? connected.length ? "이어진 회랑을 따라 문으로 가세요." :
+          stage.illusionLinks.some((link):boolean => canProjectIllusion(stage, link, offsets)) ? "시점을 돌려 두 길의 끝을 맞추세요." :
+            "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요." :
+          connected.length ? "이어진 발판을 따라 이동하세요." : "발판을 밀고 사다리를 이용해 길의 끝을 맞추세요.") : undefined;
     hud.draw({cue, complete, message: message.textContent, time: now - cueStarted, reducedMotion: reducedMotion.matches,
-      stageName, resetDisabled: tutorial || isBusy(), completionName: stageName, instruction,
+      stageName, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext, instruction,
       levelNumber: tutorial ? undefined : levels.indexOf(level), levelTitle: level.title, entryTime: now - stageStarted, levelsEnabled: true});
 
     setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null);
@@ -688,7 +729,7 @@ if(renderer){
   function loadLevel(index:number):void{
     if(!levels[index]?.stage) return;
     unmount?.();
-    unmount = play(renderer!, levels[index], ():void => fadeTo(showMenu));
+    unmount = play(renderer!, levels[index], ():void => fadeTo(showMenu), index > 0 && levels[index + 1]?.stage ? ():void => fadeTo(():void => loadLevel(index + 1)) : undefined);
   }
   function showMenu():void{
     unmount?.();

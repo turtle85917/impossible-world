@@ -30,6 +30,11 @@ export function getShiftedIllusionLink(stage:StageDefinition, link:IllusionLink,
 }
 
 export function canProjectIllusion(stage:StageDefinition, link:IllusionLink, offsets:ReadonlyMap<string, number>):boolean{
+  const alignment = link.slider;
+  if(alignment){
+    const slider = stage.sliders.find(({tile}):boolean => tile === alignment.tile);
+    if(!slider || !isDocked(slider, offsets, alignment.offset)) return false;
+  }
   if(!link.rotation) return true;
   const rotator = stage.rotators?.find(({id}):boolean => id === link.rotation?.id);
   return !!rotator && isRotatorAligned(rotator, link.rotation.yaw, offsets);
@@ -57,6 +62,8 @@ export function getIllusionAlignment(link:IllusionLink, camera:OrthographicCamer
 export function areEndpointsDocked(stage:StageDefinition, from:string, to:string, offsets:ReadonlyMap<string, number>):boolean{
   const isEdge = ([a, b]:readonly [string, string]):boolean => (a === from && b === to) || (b === from && a === to);
   if(!stage.sliders.every((slider):boolean => {
+    const docks = slider.docks?.filter(({edges}):boolean => edges.some(isEdge));
+    if(docks?.length) return docks.some(({offset}):boolean => isDocked(slider, offsets, offset));
     if(isDocked(slider, offsets)) return true;
     if(slider.tile === from || slider.tile === to) return false;
     return !slider.connects.some(isEdge);
@@ -83,6 +90,9 @@ export function findRoute(stage:StageDefinition, from:string, to:string, activeL
   for(const [a, b] of stage.physicalEdges) connectPhysical(a, b);
   for(const slider of stage.sliders){
     for(const [a, b] of slider.connects) connectPhysical(a, b);
+    for(const {edges} of slider.docks ?? []){
+      for(const [a, b] of edges) connectPhysical(a, b);
+    }
   }
   for(const rotator of stage.rotators ?? []){
     for(const {edges} of rotator.docks){

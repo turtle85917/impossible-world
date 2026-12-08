@@ -1,6 +1,6 @@
 import {MathUtils, Vector3} from "three";
 import {areEndpointsDocked, getShiftedIllusionLink} from "./navigation";
-import {getTilePosition, type IllusionLink, type StageDefinition} from "./stage";
+import {getTilePosition, LADDER_RUNG_OFFSET, type IllusionLink, type StageDefinition} from "./stage";
 
 const WALK_SPEED = 3.05;
 const CLIMB_SPEED = 1.25;
@@ -132,11 +132,19 @@ export class Walker{
       const descending = ladder.upper === this.tile;
       const entry = new Vector3(...(descending ? ladder.top : ladder.bottom));
       const exit = new Vector3(...(descending ? ladder.bottom : ladder.top));
+      let heading = ladder.heading;
+      if(ladder.climbFromOutside){
+        // 발판 바깥쪽에서 사다리를 마주 본 채 오르내린다.
+        const outward = new Vector3(Math.sin(heading), 0, Math.cos(heading)).multiplyScalar(LADDER_RUNG_OFFSET * 2);
+        entry.add(outward);
+        exit.add(outward);
+        heading += Math.PI;
+      }
       const entryEnd = Math.max(0.12, from.distanceTo(entry) / WALK_SPEED);
       const exitStart = entryEnd + entry.distanceTo(exit) / CLIMB_SPEED;
       this.desiredHeading = headingToward(from, entry);
       this.step = {
-        tile, from, to, ladder: {entry, exit, entryEnd, exitStart, heading: ladder.heading},
+        tile, from, to, ladder: {entry, exit, entryEnd, exitStart, heading},
         elapsed: 0, duration: exitStart + Math.max(0.12, exit.distanceTo(to) / WALK_SPEED),
       };
       return true;
