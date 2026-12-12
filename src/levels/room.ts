@@ -177,10 +177,16 @@ export function room():Room{
     }));
     const sliders:SliderDefinition[] = carriers.map(({id, axis, stops, initialStop}):SliderDefinition => {
       const docks = sliderDocks.get(id)!;
+      // 도킹 목록에 오른 연결은 그 목록의 위치에서만 열린다. 기준 위치(0)와 다른 위치에서 모두 닿는 연결은 기준 위치도 목록에 넣어야 기준 위치에서 닫히지 않는다.
+      const moving = new Set([...docks].filter(([key]):boolean => key > 0).flatMap(([, edges]):Edge[] => edges));
+      const resting = (docks.get(0) ?? []).filter((edge):boolean => moving.has(edge));
       return {
         tile: id, axis, stops, initialOffset: stops[initialStop], distance: stops[stops.length - 1],
         connects: docks.get(0) ?? [],
-        docks: [...docks].filter(([key]):boolean => key > 0).map(([key, edges]):{offset:number; edges:Edge[]} => ({offset: stops[key], edges})),
+        docks: [
+          ...resting.length ? [{offset: 0, edges: resting}] : [],
+          ...[...docks].filter(([key]):boolean => key > 0).map(([key, edges]):{offset:number; edges:Edge[]} => ({offset: stops[key], edges})),
+        ],
       };
     });
 

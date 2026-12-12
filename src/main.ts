@@ -645,7 +645,8 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
         else {
           if(tutorial) savePreference(tutorialCompletion, "complete");
           if(level.rooms) savePreference(roomPreference + level.id, "0");
-          savePreference(unlockedPreference, String(Math.min(levels.length - 1, Math.max(levels.indexOf(level) + 1, Number(readPreference(unlockedPreference)) || 0))));
+          // 마지막 레벨을 깨면 levels.length가 저장되어, 선택 화면이 7단계 완료를 구별할 수 있다.
+          savePreference(unlockedPreference, String(Math.min(levels.length, Math.max(levels.indexOf(level) + 1, Number(readPreference(unlockedPreference)) || 0))));
           announcement.textContent = stageName + " 완료. Enter 키로 레벨 선택 화면을 여세요.";
           audio.effect("complete");
         }
@@ -661,14 +662,8 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     updateTutorial(now);
     if(message.textContent && now > messageUntil) message.textContent = "";
     const cue = tutorial && !isBusy() && !complete ? makeCue() : undefined;
-    const instruction = !tutorial && !isBusy() && !complete ?
-      (levels.indexOf(level) >= 3 ? connected.length ? "이어진 구간을 건너 다음 연결을 찾으세요." : "발판과 회전 회랑, 시점을 조합해 길을 찾으세요." :
-        level.id === "level-two" ? connected.length ? "이어진 회랑을 따라 문으로 가세요." :
-          stage.illusionLinks.some((link):boolean => canProjectIllusion(stage, link, offsets)) ? "시점을 돌려 두 길의 끝을 맞추세요." :
-            "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요." :
-          connected.length ? "이어진 발판을 따라 이동하세요." : "발판을 밀고 사다리를 이용해 길의 끝을 맞추세요.") : undefined;
     hud.draw({cue, complete: complete && !onRoomExit, message: message.textContent, time: now - cueStarted, reducedMotion: reducedMotion.matches,
-      stageName, roomProgress, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext, instruction,
+      stageName, roomProgress, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext,
       levelNumber: tutorial ? undefined : levels.indexOf(level), levelTitle: level.title, entryTime: now - stageStarted, levelsEnabled: true,
       fastWalk, cancelDisabled: !walker.walking || exitTime !== undefined});
 

@@ -1,4 +1,4 @@
-import {AmbientLight, BoxGeometry, CanvasTexture, CircleGeometry, Color, DirectionalLight, EdgesGeometry, Euler, Group, LineBasicMaterial, LineSegments, MathUtils, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Quaternion, Raycaster, RingGeometry, Scene, Vector2, WebGLRenderer} from "three";
+import {AmbientLight, BoxGeometry, CanvasTexture, CircleGeometry, Color, DirectionalLight, EdgesGeometry, Euler, Group, LineBasicMaterial, LineSegments, MathUtils, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Quaternion, Raycaster, RingGeometry, Scene, Vector2, Vector3, WebGLRenderer} from "three";
 import {levels, type Level} from "./levels";
 
 const numerals = ["I", "II", "III", "IV", "V", "VI"];
@@ -68,27 +68,36 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     cube.add(face);
     faces.push(face);
   }
-  // 6단계까지 깨면 큐브 뒤에 7단계를 예고하는 검은 원이 나타난다. 7단계 맵이 생기기 전까지는 선택할 수 없다.
-  const finaleOpen = progress.cleared >= 6;
-  if(finaleOpen){
-    const eclipse = new Group();
+  const cubeMaterials = cube.children.map((child):MeshBasicMaterial|LineBasicMaterial => (child as Mesh|LineSegments).material as MeshBasicMaterial|LineBasicMaterial);
+  // 6단계까지 깨면 큐브 뒤에 7단계로 들어가는 검은 원이 나타난다.
+  // 테두리는 7단계 구역 수만큼 호로 나뉘어, 깬 구역은 금색으로 채우고 이어서 할 구역은 밝은 금색으로 표시한다.
+  const finale = levels[7];
+  let eclipse:Group|undefined;
+  let disc:Mesh|undefined;
+  const rim:{material:MeshBasicMaterial; kind:"done"|"current"|"rest"|"cleared"}[] = [];
+  if(progress.cleared >= 6){
+    eclipse = new Group();
     eclipse.position.set(0, -0.2, -4);
     scene.add(eclipse);
-    const disc = new Mesh(new CircleGeometry(3.35, 96), new MeshBasicMaterial({color: "#020306"}));
+    disc = new Mesh(new CircleGeometry(3.35, 96), new MeshBasicMaterial({color: "#020306", transparent: true}));
     disc.userData.level = 7;
     eclipse.add(disc);
-    const halo = new Mesh(new RingGeometry(3.35, 3.47, 96), new MeshBasicMaterial({color: "#41506e", transparent: true, opacity: 0.8}));
-    halo.position.z = -0.01;
-    eclipse.add(halo);
+    const count = finale.stage ? finale.rooms?.length ?? 1 : 1;
+    const done = progress.rooms[7] ?? 0;
+    const length = Math.PI * 2 / count;
+    const gap = count > 1 ? 0.035 : 0;
+    for(let room = 0; room < count; room++){
+      const kind = !finale.stage ? "rest" : progress.cleared >= 7 && !done ? "cleared" : room < done ? "done" : room === done ? "current" : "rest";
+      // 테두리는 움직이지 않는다. 이어서 할 구역만 밝은 금색으로 구별한다.
+      const material = new MeshBasicMaterial({color: kind === "rest" ? "#41506e" : kind === "current" ? "#fff0c2" : "#e5c77d", transparent: true, opacity: kind === "cleared" ? 0.5 : kind === "rest" ? 0.75 : 1});
+      // 12시 방향에서 시계 방향으로 1구역부터 놓는다.
+      const arc = new Mesh(new RingGeometry(3.35, 3.385, 48, 1, Math.PI / 2 - (room + 1) * length + gap / 2, length - gap), material);
+      arc.position.z = -0.01;
+      eclipse.add(arc);
+      rim.push({material, kind});
+    }
     eclipse.lookAt(camera.position);
     faces.push(disc);
-  }
-  if(unlocked >= 6 && levels[7].stage){
-    const plate = new Mesh(new PlaneGeometry(1.55, 0.55), new MeshBasicMaterial({map: faceTexture("VII", true)}));
-    plate.position.y = -2.3;
-    plate.userData.level = 7;
-    scene.add(plate);
-    faces.push(plate);
   }
 
   const canvas = renderer.domElement;
@@ -107,6 +116,8 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
   let shakeStarted = -1000;
   let press:{id:number; x:number; y:number; lastX:number; lastY:number; dragged:boolean}|undefined;
   let transition:{index:number; started:number; from:Quaternion; to:Quaternion}|undefined;
+  let swell = 1;
+  const finaleDuration = 1500;
   renderer.autoClear = true;
   renderer.setClearColor("#141b2c", 1);
   renderer.localClippingEnabled = false;
@@ -143,11 +154,17 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
 
   function select(index:number):void{
     if(transition) return;
-    if((index <= unlocked || index === 7 && unlocked >= 6) && levels[index]?.stage){
+    if((index <= unlocked || index === 7 && !!eclipse) && levels[index]?.stage){
       const pitch = Math.atan2(camera.position.y, camera.position.z);
       const yaw = [0, 0, -Math.PI / 2, Math.PI, Math.PI / 2, 0, 0][index];
       const tilt = index === 5 ? Math.PI / 2 - pitch : index === 6 ? -Math.PI / 2 - pitch : -pitch;
       transition = {index, started: performance.now(), from: cube.quaternion.clone(), to: index === 7 ? cube.quaternion.clone() : new Quaternion().setFromEuler(new Euler(tilt, yaw, 0))};
+      if(index === 7){
+        for(const material of cubeMaterials){
+          material.transparent = true;
+          material.needsUpdate = true;
+        }
+      }
       onChoose();
       return;
     }
@@ -158,23 +175,28 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
 
   function draw(now:number):void{
     hud.clearRect(0, 0, width, height);
+    // 7단계로 들어갈 때는 검은 원이 화면을 덮으므로 글자만 걷어 낸다.
+    const swallowing = transition?.index === 7;
+    hud.globalAlpha = swallowing ? 1 - MathUtils.smoothstep(reducedMotion.matches ? 1 : (now - transition!.started) / finaleDuration, 0, 0.35) : 1;
     hud.textAlign = "center";
     hud.textBaseline = "middle";
     hud.fillStyle = "#f3ecdc";
     hud.font = "700 25px system-ui";
     hud.fillText("여행의 장", width / 2, Math.max(65, height * 0.12));
     const level:Level|undefined = levels[finaleHover ? 7 : hover];
+    const top = captionTop();
     hud.fillStyle = "#e5d2a8";
     hud.font = "700 16px system-ui";
-    hud.fillText(level ? themeNames[level.theme] : themeNames.start, width / 2, height * 0.77);
+    hud.fillText(level ? themeNames[level.theme] : themeNames.start, width / 2, top);
     hud.fillStyle = "#cbd4dc";
     hud.font = "500 13px system-ui";
-    hud.fillText(finaleHover ? "VII · 마지막 장" : level ? level.name : "", width / 2, height * 0.77 + 25);
+    hud.fillText(finaleHover && !finale.stage ? "VII · 마지막 장" : level ? level.name : "", width / 2, top + 25);
     if(finaleHover){
       hud.fillStyle = "#97a3b8";
       hud.font = "500 12px system-ui";
-      hud.fillText("여섯 장을 지난 여행자에게만 보이는 그림자. 아직 문이 열리지 않았습니다.", width / 2, height * 0.77 + 48);
-    }else if(level?.rooms && hover <= unlocked) drawRooms(level.rooms.length, hover, height * 0.77 + 52);
+      const note = finale.rooms ? roomText(finale.rooms.length, 7) : "구역 없이 이어진 마지막 장.";
+      hud.fillText(finale.stage ? note : "여섯 장을 지난 여행자에게만 보이는 그림자. 아직 문이 열리지 않았습니다.", width / 2, top + 48);
+    }else if(level?.rooms && hover <= unlocked) drawRooms(level.rooms.length, hover, top + 52);
     hud.fillStyle = "#dfdecf";
     hud.font = "500 14px system-ui";
     hud.fillText("튜토리얼 다시하기", width / 2, height - 48);
@@ -186,11 +208,24 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     hud.fillStyle = "#493b64";
     hud.font = "700 25px system-ui";
     hud.fillText("⚙", settings.x + 23, settings.y + 23);
-    if(transition){
+    hud.globalAlpha = 1;
+    if(transition && !swallowing){
       const progress = reducedMotion.matches ? 1 : Math.min(1, (now - transition.started) / 900);
       hud.fillStyle = `rgba(0, 0, 0, ${MathUtils.smoothstep(progress, 0.18, 1)})`;
       hud.fillRect(0, 0, width, height);
     }
+  }
+
+  // 검은 원이 있으면 글자 묶음이 테두리에 걸리지 않도록 원 안쪽 아래에 놓는다. 숨 쉬며 줄어든 크기를 기준으로 해서 글자가 흔들리지 않는다.
+  function captionTop():number{
+    if(!eclipse) return height * 0.77;
+    const edge = eclipse.localToWorld(new Vector3(0, -3.35 * 0.955 / eclipse.scale.y, 0)).project(camera);
+    return Math.min(height * 0.81 + 24, (1 - edge.y) / 2 * height - 22);
+  }
+
+  function roomText(count:number, index:number):string{
+    const done = progress.rooms[index] ?? 0;
+    return progress.cleared >= index && !done ? "모든 구역 완료 · 다시 하면 1구역부터" : `${done + 1}구역 진행 중 · ${done + 1} / ${count}`;
   }
 
   // 구역이 나뉜 레벨은 구역 칸을 나란히 그린다. 깬 구역은 채우고, 이어서 할 구역은 테두리로 표시한다.
@@ -214,7 +249,7 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     }
     hud.fillStyle = "#b9c3cc";
     hud.font = "500 12px system-ui";
-    hud.fillText(cleared && !done ? `모든 구역 완료 · 다시 하면 1구역부터` : `${done + 1}구역 진행 중 · ${done + 1} / ${count}`, width / 2, y + 18);
+    hud.fillText(roomText(count, index), width / 2, y + 18);
   }
 
   canvas.addEventListener("pointerdown", (event):void => {
@@ -234,7 +269,7 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
       press.lastY = event.clientY;
     }else{
       const index = faceAt(event.clientX, event.clientY);
-      finaleHover = index === 7 && !levels[7].stage;
+      finaleHover = index === 7;
       if(index && !finaleHover) hover = index;
     }
   }, options);
@@ -255,7 +290,7 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     }
     const index = faceAt(event.clientX, event.clientY);
     // 터치에서는 호버가 없으므로 원을 누르면 정보를 띄운다.
-    finaleHover = index === 7 && !levels[7].stage;
+    finaleHover = index === 7;
     if(index) select(index);
   }, options);
   canvas.addEventListener("pointercancel", ():void => {press = undefined;}, options);
@@ -271,6 +306,10 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
       const index = faceAt(width / 2, height / 2);
       if(index) select(index);
       event.preventDefault();
+    }else if(event.key === '7' && eclipse){
+      finaleHover = true;
+      select(7);
+      event.preventDefault();
     }else if(event.key.toLowerCase() === 't'){
       onButton();
       onTutorial();
@@ -282,7 +321,21 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
   resize();
   canvas.focus({preventScroll: true});
   renderer.setAnimationLoop((now):void => {
-    if(transition){
+    if(transition?.index === 7){
+      // 큐브는 흐려지며 물러나고, 검은 원은 흐려지지 않은 채 화면을 덮을 때까지 커진다.
+      const progress = reducedMotion.matches ? 1 : Math.min(1, (now - transition.started) / finaleDuration);
+      for(const material of cubeMaterials) material.opacity = 1 - MathUtils.smoothstep(progress, 0, 0.55);
+      cube.scale.setScalar(1 - MathUtils.smoothstep(progress, 0, 1) * 0.14);
+      const cover = Math.hypot(camera.right, camera.top + 1) / 3.35 * 1.08;
+      eclipse!.scale.setScalar(MathUtils.lerp(swell, cover, MathUtils.smoothstep(progress, 0.08, 1)));
+      const material = disc!.material as MeshBasicMaterial;
+      material.opacity = MathUtils.lerp(material.opacity, 1, Math.min(1, progress * 4));
+      for(const {material: arc} of rim) arc.opacity = Math.min(arc.opacity, 1 - MathUtils.smoothstep(progress, 0, 0.45));
+      if(progress >= 1){
+        onLevel(7);
+        return;
+      }
+    }else if(transition){
       const progress = reducedMotion.matches ? 1 : Math.min(1, (now - transition.started) / 900);
       cube.quaternion.slerpQuaternions(transition.from, transition.to, MathUtils.smoothstep(progress, 0, 0.75));
       cube.scale.setScalar(1 + progress * 0.72);
@@ -294,6 +347,13 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     if(!transition){
       const shake = Math.max(0, 1 - (now - shakeStarted) / 420);
       cube.rotation.z = reducedMotion.matches ? 0 : Math.sin((now - shakeStarted) * 0.13) * 0.065 * shake;
+    }
+    if(eclipse && transition?.index !== 7){
+      // 숨 쉬듯 원판이 옅어졌다 짙어지며 부풀었다 가라앉는다. 동작 줄이기에서는 멈춘다.
+      const breath = reducedMotion.matches ? 1 : 0.5 + 0.5 * Math.sin(now * 0.0007);
+      (disc!.material as MeshBasicMaterial).opacity = 0.42 + breath * 0.58;
+      swell = reducedMotion.matches ? 1 : 0.955 + breath * 0.09;
+      eclipse.scale.setScalar(swell);
     }
     renderer.render(scene, camera);
     draw(now);

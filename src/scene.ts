@@ -183,13 +183,37 @@ function sliderHandle(parent:Group, slider:SliderDefinition, surfaces:Object3D[]
   return accent;
 }
 
-function sliderGuide(scene:Scene, origin:Vector3, slider:SliderDefinition, exitEdge?:Position):void{
+// 승강 레일은 착시 출구 반대편에 둬서 이음매 앞을 비운다. 그쪽 옆 칸을 어떤 상태의 발판이든 지나가면, 출구가 아닌 빈 쪽으로 옮겨 레일이 발판을 뚫지 않게 한다.
+function liftRailYaw(stage:StageDefinition, slider:SliderDefinition, origin:Position, exitEdge?:Position):number{
+  const spots:Position[] = [];
+  for(const tile of stage.tiles){
+    if(tile.id === slider.tile) continue;
+    const rotator = stage.rotators?.find(({tiles}):boolean => tiles.includes(tile.id));
+    const carrier = stage.sliders.find(({tile: id}):boolean => id === tile.id);
+    if(rotator){
+      const x = tile.position[0] - rotator.pivot[0];
+      const z = tile.position[2] - rotator.pivot[2];
+      for(const [cos, sin] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) spots.push([rotator.pivot[0] + x * cos + z * sin, tile.position[1], rotator.pivot[2] - x * sin + z * cos]);
+    }else if(carrier){
+      for(let offset = 0; offset <= carrier.distance + 1e-6; offset += TILE_SIZE / 2) spots.push([tile.position[0] + carrier.axis[0] * offset, tile.position[1] + carrier.axis[1] * offset, tile.position[2] + carrier.axis[2] * offset]);
+    }else spots.push(tile.position);
+  }
+  const preferred = exitEdge ? Math.atan2(origin[0] - exitEdge[0], origin[2] - exitEdge[2]) : 0;
+  const free = (yaw:number):boolean => {
+    if(exitEdge && Math.cos(yaw - preferred) < -0.5) return false;
+    const x = origin[0] + Math.sin(yaw) * TILE_SIZE;
+    const z = origin[2] + Math.cos(yaw) * TILE_SIZE;
+    return !spots.some(([px, py, pz]):boolean => Math.abs(px - x) < TILE_SIZE / 2 && Math.abs(pz - z) < TILE_SIZE / 2 && py > origin[1] - 0.9 && py < origin[1] + slider.distance + 0.3);
+  };
+  return [preferred, 0, Math.PI / 2, -Math.PI / 2, Math.PI].find(free) ?? preferred;
+}
+
+function sliderGuide(scene:Scene, origin:Vector3, slider:SliderDefinition, railYaw:number):void{
   const guide = new Group();
   guide.position.copy(origin);
   scene.add(guide);
   if(Math.abs(slider.axis[1]) > 0.5){
-    // 승강 레일을 착시 출구 반대편으로 옮겨 이음매 앞을 비운다.
-    if(exitEdge) guide.rotation.y = Math.atan2(origin.x - exitEdge[0], origin.z - exitEdge[2]);
+    guide.rotation.y = railYaw;
     const rail = stone("#a17a58");
     const stop = stone("#f0c27f");
     const end = slider.distance * slider.axis[1];
@@ -571,7 +595,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
       registerPickable(slab, tile.id, surfaces);
       const accent = sliderHandle(group, slider, surfaces);
       const exit = slider.axis[1] ? stage.illusionLinks.find(({a, b}):boolean => a === tile.id || b === tile.id) : undefined;
-      sliderGuide(scene, group.position, slider, exit?.a === tile.id ? exit.aEdge : exit?.bEdge);
+      sliderGuide(scene, group.position, slider, slider.axis[1] ? liftRailYaw(stage, slider, tile.position, exit?.a === tile.id ? exit.aEdge : exit?.bEdge) : 0);
       sliding.set(tile.id, {group, origin: group.position.clone(), axis: new Vector3(...slider.axis), accent, offset: 0});
     }
   }

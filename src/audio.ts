@@ -42,7 +42,7 @@ interface MusicArrangement{
   echoDelay:number;
 }
 
-const arrangements:Record<"start"|"middle"|"late", MusicArrangement> = {
+const arrangements:Record<"start"|"middle"|"late"|"finale", MusicArrangement> = {
   start: {
     bpm: 108,
     chords: [
@@ -93,12 +93,29 @@ const arrangements:Record<"start"|"middle"|"late", MusicArrangement> = {
     melodyLength: 2.1,
     echoDelay: 0.85,
   },
+  // 7단계: 다 단조의 느린 행진. 나폴리 화음(Db)과 딸림화음(G)으로 무게를 싣고, 근음을 북처럼 두드린다.
+  finale: {
+    bpm: 52,
+    chords: [
+      [36, 43, 51, 55, 60], [32, 44, 51, 56, 60], [29, 41, 48, 53, 56], [31, 43, 50, 55, 59],
+      [36, 43, 51, 55, 63], [37, 44, 49, 53, 56], [32, 44, 48, 51, 56], [31, 43, 50, 55, 59],
+    ],
+    melody: [
+      [[0, 67], [2, 72], [3, 70]], [[0, 68], [2, 67], [3, 63]],
+      [[0, 65], [1.5, 68], [3, 72]], [[0, 71], [2, 67]],
+      [[0, 72], [1, 75], [2, 79], [3, 77]], [[0, 77], [1.5, 73], [3, 72]],
+      [[0, 75], [2, 72], [3, 68]], [[0, 67], [2, 71], [3, 74]],
+    ],
+    accompaniment: [[0, 0], [1, 1], [2, 0], [2.5, 0], [3, 1]],
+    melodyLength: 2.4,
+    echoDelay: 1.5,
+  },
 };
 
 function makeLoop(context:AudioContext, theme:MusicTheme):AudioBuffer{
-  const arrangement = theme === "selection" || theme === "finale" ? undefined : arrangements[theme];
+  const arrangement = theme === "selection" ? undefined : arrangements[theme];
   const beat = arrangement ? 60 / arrangement.bpm : 0.78;
-  const dark = theme === "late";
+  const dark = theme === "late" || theme === "finale";
   const noteAttack = dark ? 0.085 : theme === "middle" ? 0.018 : 0.036;
   const noteHarmonic = dark ? 0.065 : theme === "middle" ? 0.28 : 0.19;
   // 저음 중심인 후반곡은 낮은 샘플레이트로 합성해 레벨 진입 시간을 줄인다.
@@ -128,6 +145,8 @@ function makeLoop(context:AudioContext, theme:MusicTheme):AudioBuffer{
       for(let note = 0; note < chord.length; note++){
         voice(downbeat, chord[note], 4.6 * beat, note === 0 ? 0.023 : 0.008, true);
       }
+      // 7단계는 한 옥타브 아래 근음을 깔아 웅장하게 받친다. 스피커가 내기 어려운 32Hz 미만으로는 내려가지 않는다.
+      if(theme === "finale") voice(downbeat, Math.max(chord[0] - 12, chord[0] % 12 + 24), 4.6 * beat, 0.026, true);
       for(const [offset, note] of accompaniment){
         voice(downbeat + offset, chord[note], beat * (dark ? 1.6 : 0.72), note < 2 ? 0.016 : 0.01, false);
       }

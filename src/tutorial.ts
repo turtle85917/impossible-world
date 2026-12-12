@@ -29,7 +29,6 @@ interface HudState{
   roomProgress?:string;
   resetDisabled?:boolean;
   nextLevel?:boolean;
-  instruction?:string;
   levelNumber?:number;
   levelTitle?:string;
   entryTime?:number;
@@ -58,6 +57,8 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
   let height = 0;
   let nextAvailable = false;
   let walkControlsY = 0;
+
+  let cancelShown = false;
 
   function resize(nextWidth:number, nextHeight:number, ratio:number):void{
     width = nextWidth;
@@ -95,7 +96,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
   }
 
   function controlAt(x:number, y:number, complete:boolean, levelsEnabled:boolean):HudAction|undefined{
-    const actions:HudAction[] = complete ? ["settings", "reset", "continue"] : ["settings", "reset", "speed", "cancel"];
+    const actions:HudAction[] = complete ? ["settings", "reset", "continue"] : cancelShown ? ["settings", "reset", "speed", "cancel"] : ["settings", "reset", "speed"];
     if(complete && nextAvailable) actions.push("next");
     if(levelsEnabled) actions.push("levels");
     return actions.find((action):boolean => {
@@ -197,7 +198,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     label(text, width / 2, y + 38, "#362c42", "700 13px system-ui", w - 24);
   }
 
-  function placeWalkControls(safeBottom:number, cue:boolean, instruction:boolean, message?:string):void{
+  function placeWalkControls(safeBottom:number, cue:boolean, message?:string):void{
     const margin = Math.min(34, Math.max(14, width * 0.027));
     let bottom = height - Math.max(margin, safeBottom);
     // 아래쪽 안내가 버튼 열까지 넓게 펼쳐지면 버튼을 그 위로 올린다.
@@ -205,16 +206,17 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       if((width + w) / 2 > width - margin - 108) bottom = Math.min(bottom, top - 10);
     }
     if(cue) reserve(Math.min(408, width - 26), height - safeBottom - 60);
-    if(instruction) reserve(Math.min(380, width - 28), height - safeBottom - 42);
     if(message){
       ctx.font = "700 13px system-ui";
-      reserve(Math.min(ctx.measureText(message).width, width - 42), height - safeBottom - (cue ? 78 : instruction ? 60 : 22) - 10);
+      reserve(Math.min(ctx.measureText(message).width, width - 42), height - safeBottom - (cue ? 78 : 22) - 10);
     }
     walkControlsY = bottom - 46;
   }
 
-  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, roomProgress, resetDisabled, nextLevel, instruction, levelNumber, levelTitle, entryTime = 0, levelsEnabled, fastWalk = false, cancelDisabled = true}:HudState):void{
+  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, roomProgress, resetDisabled, nextLevel, levelNumber, levelTitle, entryTime = 0, levelsEnabled, fastWalk = false, cancelDisabled = true}:HudState):void{
     nextAvailable = !!nextLevel;
+    // 정지 버튼은 걷는 동안에만 보이고 눌린다.
+    cancelShown = !complete && !cancelDisabled;
     ctx.clearRect(0, 0, width, height);
     const safeBottom = parseFloat(getComputedStyle(canvas).paddingBottom) || 14;
     if(cue) drawCue(cue, time, reducedMotion, safeBottom);
@@ -242,12 +244,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       animatedLabel(levelTitle ?? "", Math.max(126, height * 0.13 + 36), reducedMotion ? 0 : 7 * (1 - Math.min(1, entryTime / 1100)));
       ctx.restore();
     }
-    if(instruction && !complete){
-      const w = Math.min(380, width - 28);
-      panel((width - w) / 2, height - safeBottom - 42, w, 42, "#fffaf1ee");
-      label(instruction, width / 2, height - safeBottom - 21, "#443551", "700 13px system-ui", w - 22);
-    }
-    if(message) label(message, width / 2, height - safeBottom - (cue ? 78 : instruction ? 60 : 22), cue?.outline.length ? "#fff8ed" : "#443551", "700 13px system-ui");
+    if(message) label(message, width / 2, height - safeBottom - (cue ? 78 : 22), cue?.outline.length ? "#fff8ed" : "#443551", "700 13px system-ui");
     if(complete){
       const w = Math.min(280, width - 32);
       panel(0, 0, width, height, "rgba(21, 15, 33, 0.36)", 0);
@@ -261,8 +258,8 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     button("reset", '↺', resetDisabled);
     if(levelsEnabled) button("levels", "레벨 선택");
     if(!complete){
-      placeWalkControls(safeBottom, !!cue, !!instruction, message);
-      button("cancel", '■', cancelDisabled);
+      placeWalkControls(safeBottom, !!cue, message);
+      if(cancelShown) button("cancel", '■');
       button("speed", fastWalk ? "2×" : "1×", false, fastWalk);
     }
   }
