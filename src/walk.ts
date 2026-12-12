@@ -21,6 +21,7 @@ interface Step{
   ladder?:LadderStep;
   elapsed:number;
   duration:number;
+  reversed?:boolean;
 }
 
 function headingToward(from:Vector3, to:Vector3):number{
@@ -34,6 +35,7 @@ export class Walker{
   private desiredHeading = this.heading;
   private remaining:string[] = [];
   private step?:Step;
+  private readonly previous = new Vector3();
 
   constructor(private readonly stage:StageDefinition){
     this.tile = stage.start;
@@ -42,6 +44,12 @@ export class Walker{
 
   get walking():boolean{
     return !!this.step || this.remaining.length > 0;
+  }
+
+  // 두 칸 사이의 경계(한 걸음의 절반)를 넘었으면 다음 칸에 서 있는 것으로 본다. 되돌아갈 때도 같은 경계를 쓴다.
+  get standing():string{
+    const step = this.step;
+    return step && step.elapsed >= step.duration / 2 ? step.tile : this.tile;
   }
 
   get crossing():boolean{
@@ -62,11 +70,19 @@ export class Walker{
   }
 
   get route():readonly string[]{
+    if(this.step?.reversed) return [this.tile];
     return this.step ? [this.step.tile, ...this.remaining] : this.remaining;
   }
 
   setRoute(route:readonly string[]):void{
     this.remaining = route.slice(1);
+  }
+
+  cancel():void{
+    this.remaining = [];
+    const step = this.step;
+    // 현재 칸을 절반 넘게 지났으면 앞 발판에서, 아니면 출발한 발판으로 되돌아가 멈춘다.
+    if(step && step.elapsed < step.duration / 2) step.reversed = true;
   }
 
   reset(offsets?:ReadonlyMap<string, number>):void{
@@ -98,10 +114,11 @@ export class Walker{
       }
 
       const step = this.step!;
-      const elapsed = Math.min(delta, step.duration - step.elapsed);
-      step.elapsed += elapsed;
+      const elapsed = Math.min(delta, step.reversed ? step.elapsed : step.duration - step.elapsed);
+      step.elapsed += step.reversed ? -elapsed : elapsed;
       delta -= elapsed;
       const t = step.elapsed / step.duration;
+      this.previous.copy(this.position);
 
       if(step.ladder){
         this.moveOnLadder(step, step.ladder);
@@ -115,6 +132,16 @@ export class Walker{
         this.position.lerpVectors(step.from, step.to, t);
       }
 
+      if(step.reversed){
+        // 되돌아가는 동안에는 실제 이동 방향을 바라본다. 사다리의 수직 구간에서는 사다리 방향을 유지한다.
+        const dx = this.position.x - this.previous.x;
+        const dz = this.position.z - this.previous.z;
+        if(Math.hypot(dx, dz) > 1e-5) this.desiredHeading = Math.atan2(dx, dz);
+        if(step.elapsed > 0) return;
+        this.position.copy(step.from);
+        this.step = undefined;
+        continue;
+      }
       if(t < 1) return;
       this.position.copy(step.to);
       this.tile = step.tile;
@@ -123,8 +150,10 @@ export class Walker{
   }
 
   private startStep(tile:string, activeLinks:readonly IllusionLink[], offsets:ReadonlyMap<string, number>):boolean{
-    const link = this.stage.illusionLinks.find(({a, b}):boolean => (a === this.tile && b === tile) || (b === this.tile && a === tile));
-    if(link ? !activeLinks.includes(link) : !areEndpointsDocked(this.stage, this.tile, tile, offsets)) return false;
+    // 같은 두 칸을 서로 다른 장치 상태에서 잇는 착시가 여럿일 수 있으므로, 지금 이어진 착시를 고른다.
+    const links = this.stage.illusionLinks.filter(({a, b}):boolean => (a === this.tile && b === tile) || (b === this.tile && a === tile));
+    const link = links.find((candidate):boolean => activeLinks.includes(candidate));
+    if(links.length ? !link : !areEndpointsDocked(this.stage, this.tile, tile, offsets)) return false;
     const from = new Vector3(...getTilePosition(this.stage, this.tile, offsets));
     const to = new Vector3(...getTilePosition(this.stage, tile, offsets));
     const ladder = this.stage.ladders.find(({upper, lower}):boolean => (upper === this.tile && lower === tile) || (lower === this.tile && upper === tile));

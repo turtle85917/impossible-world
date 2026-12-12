@@ -8,6 +8,7 @@ import {
   LineBasicMaterial,
   Line,
   BufferGeometry,
+  Color,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -26,6 +27,9 @@ import {LADDER_RUNG_OFFSET, TILE_SIZE, type IllusionLink, type LadderDefinition,
 
 const SLAB_HEIGHT = 0.27;
 const MARK_CLEARANCE = 0.01;
+const dialShade = new Color("#173b36");
+// 착시 쌍을 구분하는 색. 한 구역의 착시는 최대 여섯 개다.
+const seamPalette = ["#f2b33d", "#3fbfd6", "#e8668a", "#86cf55", "#a98af0", "#f0854a"];
 const up = new Vector3(0, 1, 0);
 
 const palettes = {
@@ -60,6 +64,15 @@ interface SeamMark{
   endFaces:BoxGeometry["groups"];
   edges:Line[];
   liftPins:Mesh[];
+  atLift:boolean;
+  keys:string[];
+}
+
+interface Dial{
+  head:Group;
+  face:MeshStandardMaterial;
+  glyph:MeshBasicMaterial;
+  amount:number;
 }
 
 interface StageScene{
@@ -69,7 +82,8 @@ interface StageScene{
   exit:ExitAnimation;
   setSliderOffset(tile:string, offset:number):void;
   setRotatorAngle(id:string, yaw:number):void;
-  setFeedback(hovered:string|null, path:readonly string[], activeLinks:readonly IllusionLink[], activeSlider?:string|null):void;
+  setFeedback(hovered:string|null, path:readonly string[], activeLinks:readonly IllusionLink[], activeSlider?:string|null, nearness?:ReadonlyMap<IllusionLink, number>):void;
+  setOccupied(tile:string, still:boolean):void;
   update(time:number, complete:boolean):void;
 }
 
@@ -386,7 +400,7 @@ function portal(parent:Group, yaw:number):{group:Group; interior:MeshStandardMat
   return {group, interior, exit: {start, end, heading: yaw + Math.PI, setOpen}};
 }
 
-function rotatingBase(scene:Scene, rotator:RotatorDefinition, handles:Object3D[]):Group{
+function rotatingBase(scene:Scene, rotator:RotatorDefinition, handles:Object3D[], dials:Map<string, Dial>):Group{
   const base = new Group();
   base.position.set(...rotator.pivot);
   scene.add(base);
@@ -417,20 +431,25 @@ function rotatingBase(scene:Scene, rotator:RotatorDefinition, handles:Object3D[]
   base.add(dial);
   block(base, 0.42, 0.21, 1.06, metal, 0.96, -0.48, 0.62);
   cylinder(dial, new CylinderGeometry(0.10, 0.16, 1.52, 16), metal, 0, -0.90, 0);
-  cylinder(dial, new CylinderGeometry(0.36, 0.34, 0.20, 24), trim, 0, -0.10, 0);
-  const face = cylinder(dial, new CylinderGeometry(0.40, 0.40, 0.10, 28), teal, 0, 0.038, 0);
+  // 기둥 위의 원판은 한 묶음으로 두어, 여행자가 회랑 위에 있는 동안 함께 좁아지게 한다.
+  const head = new Group();
+  dial.add(head);
+  glyph.transparent = true;
+  dials.set(rotator.id, {head, face: teal, glyph, amount: 0});
+  cylinder(head, new CylinderGeometry(0.36, 0.34, 0.20, 24), trim, 0, -0.10, 0);
+  const face = cylinder(head, new CylinderGeometry(0.40, 0.40, 0.10, 28), teal, 0, 0.038, 0);
   face.userData.rotatorId = rotator.id;
   handles.push(face);
   const arc = new Mesh(arrowArc, glyph);
   arc.rotation.x = -Math.PI / 2;
   arc.position.y = 0.095;
   arc.scale.setScalar(1.4);
-  dial.add(arc);
+  head.add(arc);
   const tip = new Mesh(arrowShape, glyph);
   tip.rotation.x = -Math.PI / 2;
   tip.rotation.z = 0.63;
   tip.position.set(0.13, 0.096, 0.145);
-  dial.add(tip);
+  head.add(tip);
   return moving;
 }
 
@@ -463,6 +482,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
   const tiles = new Map<string, {slab?:BoxGeometry; top:MeshStandardMaterial; outline:LineBasicMaterial; edges:Map<number, Line>}>();
   const sliding = new Map<string, SliderVisual>();
   const leaves:Group[] = [];
+  const dials = new Map<string, Dial>();
 
   const hemisphere = new HemisphereLight("#fff5e8", "#9486be", 1.72);
   const sun = new DirectionalLight("#fff0dc", 2.05);
@@ -484,7 +504,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
   const rotatorByTile = new Map<string, RotatorDefinition>();
   const tilePositions = new Map(stage.tiles.map((tile):[string, Position] => [tile.id, tile.position]));
   for(const rotator of stage.rotators ?? []){
-    rotationGroups.set(rotator.id, rotatingBase(scene, rotator, rotatorHandles));
+    rotationGroups.set(rotator.id, rotatingBase(scene, rotator, rotatorHandles, dials));
     for(const tile of rotator.tiles) rotatorByTile.set(tile, rotator);
   }
   const sliderByTile = new Map(stage.sliders.map((slider):[string, SliderDefinition] => [slider.tile, slider]));
@@ -622,18 +642,19 @@ export function createStageScene(stage:StageDefinition):StageScene{
     }
   }
   const seamMarks = new Map<IllusionLink, SeamMark>();
-  const pinsByEdge = new Map<string, Mesh[]>();
   const endFaceCounts = new Map<BoxGeometry["groups"][number], number>();
-  for(const link of stage.illusionLinks){
+  // 같은 착시로 이어지는 두 변만 같은 색을 띤다. 한 변을 여러 착시가 함께 쓰면 착시마다 변과 나란한 줄을 하나씩 긋는다.
+  const markedEdges = new Map<string, {group:Group; direction:Vector3; links:IllusionLink[]}>();
+  stage.illusionLinks.forEach((link, index):void => {
     const {a, b, aEdge, bEdge} = link;
     const atLift = !!link.rotation || [a, b].some((tile):boolean => Boolean(sliderByTile.get(tile)?.axis[1]));
-    const idleColor = atLift ? "#7c9b86" : "#caa876";
-    const activeColor = atLift ? "#b9ffdd" : "#ffe3a1";
+    const idle = new Color(seamPalette[index % seamPalette.length]);
+    const idleColor = "#" + idle.getHexString();
+    const activeColor = "#" + idle.clone().lerp(new Color("#ffffff"), 0.5).getHexString();
     const material = new MeshStandardMaterial({color: idleColor, emissive: activeColor, roughness: 0.8});
     const endFaces:BoxGeometry["groups"] = [];
     const edges:Line[] = [];
-    const liftPins:Mesh[] = [];
-    seamMarks.set(link, {material, idleColor, activeColor, endFaces, edges, liftPins});
+    seamMarks.set(link, {material, idleColor, activeColor, endFaces, edges, liftPins: [], atLift, keys: []});
     for(const [id, position] of [[a, aEdge], [b, bEdge]] as const){
       const center = tilePositions.get(id);
       const group = tileGroups.get(id);
@@ -649,25 +670,30 @@ export function createStageScene(stage:StageDefinition):StageScene{
         endFaceCounts.set(endFace, endFace.count);
       }
       const key = id + ":" + side;
-      const existingPins = pinsByEdge.get(key);
-      if(existingPins){
-        if(atLift) liftPins.push(...existingPins);
-        continue;
-      }
-      const pins:Mesh[] = [];
-      pinsByEdge.set(key, pins);
-      const cross = new Vector3(-direction.z, 0, direction.x);
-      for(const index of [-1, 0, 1]){
-        const pin = direction.clone().multiplyScalar(TILE_SIZE * 0.41).addScaledVector(cross, index * 0.17);
-        const mark = block(group, index === 0 ? 0.083 : 0.033, 0.006, 0.027, material, pin.x, MARK_CLEARANCE, pin.z);
-        mark.rotation.y = Math.atan2(direction.x, direction.z);
-        mark.castShadow = false;
-        mark.receiveShadow = false;
-        pins.push(mark);
-        if(atLift) liftPins.push(mark);
-      }
+      const marked = markedEdges.get(key);
+      if(marked) marked.links.push(link);
+      else markedEdges.set(key, {group, direction, links: [link]});
+      seamMarks.get(link)!.keys.push(key);
     }
+  });
+  const marksByEdge = new Map<string, Mesh[]>();
+  for(const [key, {group, direction, links}] of markedEdges){
+    const marks:Mesh[] = [];
+    marksByEdge.set(key, marks);
+    const place = (link:IllusionLink, depth:number, length:number, width:number):void => {
+      const pin = direction.clone().multiplyScalar(TILE_SIZE * depth);
+      const mark = block(group, length, 0.008, width, seamMarks.get(link)!.material, pin.x, MARK_CLEARANCE, pin.z);
+      mark.rotation.y = Math.atan2(direction.x, direction.z);
+      mark.castShadow = false;
+      mark.receiveShadow = false;
+      marks.push(mark);
+    };
+    if(links.length === 1){
+      // 변 길이의 대부분을 덮는 띠와, 안쪽으로 짧아지는 두 줄로 그 변을 가리킨다.
+      for(const [depth, length, width] of [[0.44, 0.86, 0.055], [0.36, 0.2, 0.06], [0.3, 0.1, 0.05]]) place(links[0], depth, length, width);
+    }else links.forEach((link, row):void => place(link, 0.45 - row * 0.075, 0.86, 0.05));
   }
+  for(const mark of seamMarks.values()) if(mark.atLift) for(const key of mark.keys) mark.liftPins.push(...marksByEdge.get(key)!);
 
   function setSliderOffset(tile:string, offset:number):void{
     const visual = sliding.get(tile);
@@ -685,8 +711,10 @@ export function createStageScene(stage:StageDefinition):StageScene{
   }
 
   let alignedLinks:readonly IllusionLink[] = [];
-  function setFeedback(hovered:string|null, path:readonly string[], activeLinks:readonly IllusionLink[], activeSlider:string|null = null):void{
+  let nearLinks:ReadonlyMap<IllusionLink, number> = new Map();
+  function setFeedback(hovered:string|null, path:readonly string[], activeLinks:readonly IllusionLink[], activeSlider:string|null = null, nearness:ReadonlyMap<IllusionLink, number> = new Map()):void{
     alignedLinks = activeLinks;
+    nearLinks = nearness;
     for(const [id, {top, outline}] of tiles){
       const selected = id === hovered || id === activeSlider;
       const queued = path.includes(id);
@@ -716,7 +744,21 @@ export function createStageScene(stage:StageDefinition):StageScene{
 
   function update(time:number, complete:boolean):void{
     for(const [link, {material}] of seamMarks){
-      material.emissiveIntensity = alignedLinks.includes(link) ? 0.66 + Math.sin(time * 4.3) * 0.19 : 0.07;
+      // 평소에도 천천히 숨 쉬듯 빛나고, 시점이 맞아 갈수록 밝아진다.
+      material.emissiveIntensity = alignedLinks.includes(link) ? 0.66 + Math.sin(time * 4.3) * 0.19 : 0.2 + Math.sin(time * 1.7) * 0.07 + (nearLinks.get(link) ?? 0) * 0.42;
+    }
+    const delta = Math.min(0.1, Math.max(0, time - lastTime));
+    lastTime = time;
+    for(const [id, dial] of dials){
+      // 여행자가 올라선 회랑의 다이얼은 좁아지고 짙어지며 문양이 사라진다. 내려서면 되돌아온다.
+      const target = id === occupiedRotator ? 1 : 0;
+      dial.amount = occupiedStill ? target : target + (dial.amount - target) * Math.exp(-delta * 14);
+      const amount = dial.amount * dial.amount * (3 - 2 * dial.amount);
+      const radius = 1 - amount * 0.28;
+      dial.head.scale.set(radius, 1, radius);
+      dial.face.color.set("#306d65").lerp(dialShade, amount * 0.7);
+      dial.glyph.opacity = 1 - amount;
+      dial.glyph.visible = amount < 0.99;
     }
     leaves.forEach((crown, index):void => {
       crown.rotation.z = Math.sin(time * 1.35 + index * 1.3) * 0.065;
@@ -724,5 +766,13 @@ export function createStageScene(stage:StageDefinition):StageScene{
     if(goalPortal) goalPortal.interior.emissiveIntensity = complete ? 0.6 + Math.sin(time * 4) * 0.12 : 0.28;
   }
 
-  return {scene, surfaces, rotatorHandles, exit: goalPortal!.exit, setSliderOffset, setRotatorAngle, setFeedback, update};
+  let occupiedRotator:string|undefined;
+  let occupiedStill = false;
+  let lastTime = 0;
+  function setOccupied(tile:string, still:boolean):void{
+    occupiedRotator = rotatorByTile.get(tile)?.id;
+    occupiedStill = still;
+  }
+
+  return {scene, surfaces, rotatorHandles, exit: goalPortal!.exit, setSliderOffset, setRotatorAngle, setFeedback, setOccupied, update};
 }

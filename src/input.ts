@@ -1,5 +1,5 @@
 export type SlideAxis = "horizontal"|"vertical";
-export type HudAction = "settings"|"reset"|"continue"|"next"|"levels";
+export type HudAction = "settings"|"reset"|"continue"|"next"|"levels"|"speed"|"cancel";
 
 interface GameInput{
   controlAt(x:number, y:number):HudAction|undefined;
@@ -24,6 +24,7 @@ export function bindInput(canvas:HTMLCanvasElement, input:GameInput, signal?:Abo
   let press:{id:number; x:number; y:number; lastX:number; sliding:boolean; dragging:boolean; control?:HudAction;}|undefined;
   const blockedKeys = new Set<string>();
   const options = {signal};
+  let shiftAlone = false;
 
   function cancelInput():void{
     if(!press) return;
@@ -98,6 +99,12 @@ export function bindInput(canvas:HTMLCanvasElement, input:GameInput, signal?:Abo
 
   canvas.addEventListener("keydown", (event):void => {
     const {key} = event;
+    // Shift는 방향키와 함께 쓰므로 단독으로 눌렀다 뗐을 때만 단축키로 처리한다.
+    if(key === "Shift"){
+      if(!event.repeat) shiftAlone = true;
+      return;
+    }
+    shiftAlone = false;
     if(!event.repeat && input.shortcut(key)){
       event.preventDefault();
       return;
@@ -121,6 +128,12 @@ export function bindInput(canvas:HTMLCanvasElement, input:GameInput, signal?:Abo
         input.stopRotating();
       }
     }
+  }, options);
+
+  canvas.addEventListener("keyup", (event):void => {
+    if(event.key !== "Shift" || !shiftAlone) return;
+    shiftAlone = false;
+    input.shortcut("Shift");
   }, options);
 
   return cancelInput;

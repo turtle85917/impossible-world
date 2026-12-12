@@ -1,4 +1,4 @@
-import {AmbientLight, BoxGeometry, CanvasTexture, Color, DirectionalLight, EdgesGeometry, Euler, Group, LineBasicMaterial, LineSegments, MathUtils, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Quaternion, Raycaster, Scene, Vector2, WebGLRenderer} from "three";
+import {AmbientLight, BoxGeometry, CanvasTexture, CircleGeometry, Color, DirectionalLight, EdgesGeometry, Euler, Group, LineBasicMaterial, LineSegments, MathUtils, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Quaternion, Raycaster, RingGeometry, Scene, Vector2, WebGLRenderer} from "three";
 import {levels, type Level} from "./levels";
 
 const numerals = ["I", "II", "III", "IV", "V", "VI"];
@@ -28,7 +28,13 @@ function faceTexture(numeral:string, unlocked:boolean):CanvasTexture{
   return texture;
 }
 
-export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElement, unlocked:number, onLevel:(index:number)=>void, onTutorial:()=>void, onInteract:()=>void, onChoose:()=>void, onSettings:()=>void, onLocked:()=>void, onButton:()=>void):()=>void{
+// cleared: 깬 마지막 레벨 번호, rooms: 레벨별로 다음에 시작할 구역 번호(0부터)
+export interface SelectionProgress{
+  cleared:number;
+  rooms:readonly number[];
+}
+
+export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElement, unlocked:number, progress:SelectionProgress, onLevel:(index:number)=>void, onTutorial:()=>void, onInteract:()=>void, onChoose:()=>void, onSettings:()=>void, onLocked:()=>void, onButton:()=>void):()=>void{
   const scene = new Scene();
   scene.background = new Color("#141b2c");
   scene.add(new AmbientLight("#91b0c7", 2));
@@ -62,6 +68,21 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     cube.add(face);
     faces.push(face);
   }
+  // 6단계까지 깨면 큐브 뒤에 7단계를 예고하는 검은 원이 나타난다. 7단계 맵이 생기기 전까지는 선택할 수 없다.
+  const finaleOpen = progress.cleared >= 6;
+  if(finaleOpen){
+    const eclipse = new Group();
+    eclipse.position.set(0, -0.2, -4);
+    scene.add(eclipse);
+    const disc = new Mesh(new CircleGeometry(3.35, 96), new MeshBasicMaterial({color: "#020306"}));
+    disc.userData.level = 7;
+    eclipse.add(disc);
+    const halo = new Mesh(new RingGeometry(3.35, 3.47, 96), new MeshBasicMaterial({color: "#41506e", transparent: true, opacity: 0.8}));
+    halo.position.z = -0.01;
+    eclipse.add(halo);
+    eclipse.lookAt(camera.position);
+    faces.push(disc);
+  }
   if(unlocked >= 6 && levels[7].stage){
     const plate = new Mesh(new PlaneGeometry(1.55, 0.55), new MeshBasicMaterial({map: faceTexture("VII", true)}));
     plate.position.y = -2.3;
@@ -82,6 +103,7 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
   let width = 1;
   let height = 1;
   let hover = 1;
+  let finaleHover = false;
   let shakeStarted = -1000;
   let press:{id:number; x:number; y:number; lastX:number; lastY:number; dragged:boolean}|undefined;
   let transition:{index:number; started:number; from:Quaternion; to:Quaternion}|undefined;
@@ -141,13 +163,18 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     hud.fillStyle = "#f3ecdc";
     hud.font = "700 25px system-ui";
     hud.fillText("여행의 장", width / 2, Math.max(65, height * 0.12));
-    const level:Level|undefined = levels[hover];
+    const level:Level|undefined = levels[finaleHover ? 7 : hover];
     hud.fillStyle = "#e5d2a8";
     hud.font = "700 16px system-ui";
     hud.fillText(level ? themeNames[level.theme] : themeNames.start, width / 2, height * 0.77);
     hud.fillStyle = "#cbd4dc";
     hud.font = "500 13px system-ui";
-    hud.fillText(level ? level.name : "", width / 2, height * 0.77 + 25);
+    hud.fillText(finaleHover ? "VII · 마지막 장" : level ? level.name : "", width / 2, height * 0.77 + 25);
+    if(finaleHover){
+      hud.fillStyle = "#97a3b8";
+      hud.font = "500 12px system-ui";
+      hud.fillText("여섯 장을 지난 여행자에게만 보이는 그림자. 아직 문이 열리지 않았습니다.", width / 2, height * 0.77 + 48);
+    }else if(level?.rooms && hover <= unlocked) drawRooms(level.rooms.length, hover, height * 0.77 + 52);
     hud.fillStyle = "#dfdecf";
     hud.font = "500 14px system-ui";
     hud.fillText("튜토리얼 다시하기", width / 2, height - 48);
@@ -166,6 +193,30 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     }
   }
 
+  // 구역이 나뉜 레벨은 구역 칸을 나란히 그린다. 깬 구역은 채우고, 이어서 할 구역은 테두리로 표시한다.
+  function drawRooms(count:number, index:number, y:number):void{
+    const done = progress.rooms[index] ?? 0;
+    const cleared = progress.cleared >= index;
+    const size = 34;
+    const gap = 6;
+    const left = width / 2 - (count * size + (count - 1) * gap) / 2;
+    for(let room = 0; room < count; room++){
+      const x = left + room * (size + gap);
+      hud.beginPath();
+      hud.roundRect(x, y - 3, size, 6, 3);
+      hud.fillStyle = room < done ? "#e5c77d" : cleared && !done ? "rgba(229, 199, 125, 0.38)" : "rgba(203, 212, 220, 0.18)";
+      hud.fill();
+      if(room === done){
+        hud.strokeStyle = "#e5c77d";
+        hud.lineWidth = 1.5;
+        hud.stroke();
+      }
+    }
+    hud.fillStyle = "#b9c3cc";
+    hud.font = "500 12px system-ui";
+    hud.fillText(cleared && !done ? `모든 구역 완료 · 다시 하면 1구역부터` : `${done + 1}구역 진행 중 · ${done + 1} / ${count}`, width / 2, y + 18);
+  }
+
   canvas.addEventListener("pointerdown", (event):void => {
     if(event.button !== 0 || press || transition) return;
     onInteract();
@@ -181,7 +232,11 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
       }
       press.lastX = event.clientX;
       press.lastY = event.clientY;
-    }else hover = faceAt(event.clientX, event.clientY) ?? hover;
+    }else{
+      const index = faceAt(event.clientX, event.clientY);
+      finaleHover = index === 7 && !levels[7].stage;
+      if(index && !finaleHover) hover = index;
+    }
   }, options);
   canvas.addEventListener("pointerup", (event):void => {
     if(press?.id !== event.pointerId) return;
@@ -199,6 +254,8 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
       return;
     }
     const index = faceAt(event.clientX, event.clientY);
+    // 터치에서는 호버가 없으므로 원을 누르면 정보를 띄운다.
+    finaleHover = index === 7 && !levels[7].stage;
     if(index) select(index);
   }, options);
   canvas.addEventListener("pointercancel", ():void => {press = undefined;}, options);

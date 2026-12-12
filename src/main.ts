@@ -1,4 +1,4 @@
-import {Light, MathUtils, Mesh, OrthographicCamera, Raycaster, Vector2, Vector3, WebGLRenderer} from "three";
+import {Light, Line, MathUtils, Mesh, OrthographicCamera, Raycaster, Vector2, Vector3, WebGLRenderer} from "three";
 import {createAudio, type AudioVolumes} from "./audio";
 import {createCharacter} from "./character";
 import {bindInput, type HudAction, type SlideAxis} from "./input";
@@ -7,7 +7,7 @@ import {createStageScene} from "./scene";
 import {levels, playableCount, type Level} from "./levels";
 import {showSelection} from "./selection";
 import {createSettings} from "./settings";
-import {getTilePosition, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition} from "./stage";
+import {getTilePosition, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition, type StageDefinition} from "./stage";
 import {Walker} from "./walk";
 import {createHud, tutorialSteps, type ScreenPoint, type TutorialCue} from "./tutorial";
 import "./style.css";
@@ -19,7 +19,10 @@ const hud = createHud(document.querySelector<HTMLCanvasElement>("#hud")!);
 const volumePreference = "foldline.volume.v1";
 const tutorialCompletion = "foldline.tutorial.v1";
 const unlockedPreference = "foldline.unlocked.v2";
+const roomPreference = "foldline.room.v2.";
+const speedPreference = "foldline.speed.v1";
 const audio = createAudio();
+let fastWalk = readPreference(speedPreference) === "2";
 function volume(value:unknown, fallback:number):number{
   return typeof value === "number" && Number.isFinite(value) ? MathUtils.clamp(value, 0, 1) : fallback;
 }
@@ -75,12 +78,13 @@ function makeRenderer():WebGLRenderer|undefined{
   }
 }
 
-function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()=>void):()=>void{
-  const stage = level.stage!;
+function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>void, onNext?:()=>void, onRoomExit?:()=>void):()=>void{
+  const stage:StageDefinition = level.rooms?.[room] ?? level.stage!;
   audio.setTheme(level.theme);
   const tutorial = level.id === "tutorial";
   const stageName = level.name;
-  const {scene, surfaces, rotatorHandles, setFeedback, setSliderOffset, setRotatorAngle, update, exit} = createStageScene(stage);
+  const roomProgress = level.rooms ? `구역 ${room + 1} / ${level.rooms.length}` : undefined;
+  const {scene, surfaces, rotatorHandles, setFeedback, setOccupied, setSliderOffset, setRotatorAngle, update, exit} = createStageScene(stage);
   const character = createCharacter();
   const listeners = new AbortController();
   const options = {signal: listeners.signal};
@@ -93,6 +97,8 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", stageName + " 게임판");
   canvas.dataset.stage = level.id;
+  if(roomProgress) canvas.dataset.room = String(room + 1);
+  else delete canvas.dataset.room;
   viewport.parentElement!.dataset.theme = level.theme;
   canvas.setAttribute("aria-describedby", "keyboard-help");
   viewport.append(canvas);
@@ -142,6 +148,7 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
   let width = 1;
   let height = 1;
   let connected:IllusionLink[] = [];
+  const nearness = new Map<IllusionLink, number>();
   let audibleLinks:readonly IllusionLink[] = [];
   let audibleDocks:Set<SliderDefinition["connects"][number]>|undefined;
   let hovered:string|null = null;
@@ -337,7 +344,8 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
   function rotateObject(rotator:RotatorDefinition):void{
     if(tutorial || isBusy() || complete) return;
     if(rotator.tiles.includes(walker.tile)){
-      announce("회랑에서 내린 뒤 돌릴 수 있어요.");
+      // 화면에는 좁아진 다이얼로 이미 보이므로 글을 띄우지 않고, 화면 낭독기에만 이유를 알린다.
+      announcement.textContent = "회랑에서 내린 뒤 돌릴 수 있어요.";
       return;
     }
     const angle = rotatorYaw(rotator, offsets);
@@ -486,6 +494,7 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
   }
 
   function activateControl(action:HudAction):void{
+    if(complete && onRoomExit) return;
     if(action === "settings"){
       settings.open(canvas);
     }else if(action === "levels"){
@@ -494,6 +503,15 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
     }else if(action === "reset"){
       playEffect("button");
       reset();
+    }else if(action === "speed"){
+      playEffect("button");
+      fastWalk = !fastWalk;
+      savePreference(speedPreference, fastWalk ? "2" : "1");
+      announcement.textContent = fastWalk ? "2배속으로 걷습니다." : "보통 속도로 걷습니다.";
+    }else if(action === "cancel"){
+      if(!walker.walking || exitTime !== undefined) return;
+      playEffect("button");
+      walker.cancel();
     }else if(action === "next" && complete && onNext){
       playEffect("button");
       onNext();
@@ -519,7 +537,8 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
     activateControl,
     shortcut(key):boolean{
       const normalized = key.toLowerCase();
-      if(normalized === 'm') activateControl("settings");
+      if(key === "Shift") activateControl("speed");
+      else if(normalized === 'm') activateControl("settings");
       else if(normalized === 'r') activateControl("reset");
       else if(complete && (key === "Enter" || key === ' ')) activateControl("continue");
       else if(!tutorial && /^[1-9]$/.test(key)){
@@ -592,10 +611,16 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
       moveRotators(delta);
     }
 
-    connected = stage.illusionLinks.filter((link):boolean => canProjectIllusion(stage, link, offsets) &&
-      getIllusionAlignment(getShiftedIllusionLink(stage, link, offsets), camera, width, height).connected);
+    nearness.clear();
+    connected = stage.illusionLinks.filter((link):boolean => {
+      if(!canProjectIllusion(stage, link, offsets)) return false;
+      const alignment = getIllusionAlignment(getShiftedIllusionLink(stage, link, offsets), camera, width, height);
+      nearness.set(link, alignment.progress);
+      return alignment.connected;
+    });
     updateConnectionAudio();
-    if(exitTime === undefined && walker.advance(delta, connected, offsets) === "blocked") announce("길이 다시 벌어졌어요. 발판을 맞춘 뒤 다시 눌러 보세요.");
+    const pace = fastWalk && exitTime === undefined ? 2 : 1;
+    if(exitTime === undefined && walker.advance(delta * pace, connected, offsets) === "blocked") announce("길이 다시 벌어졌어요. 발판을 맞춘 뒤 다시 눌러 보세요.");
     if(!walker.walking && walker.tile === stage.goal && exitTime === undefined){
       exitTime = 0;
       exitHeading = walker.heading;
@@ -616,17 +641,21 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
       if(exitTime >= holdDoor + enterDuration){
         character.root.visible = false;
         complete = true;
-        if(tutorial) savePreference(tutorialCompletion, "complete");
-        savePreference(unlockedPreference, String(Math.min(levels.length - 1, Math.max(levels.findIndex(({id}):boolean => id === level.id) + 1, Number(readPreference(unlockedPreference)) || 0))));
-        announcement.textContent = stageName + " 완료. Enter 키로 레벨 선택 화면을 여세요.";
-        audio.effect("complete");
+        if(onRoomExit) onRoomExit();
+        else {
+          if(tutorial) savePreference(tutorialCompletion, "complete");
+          if(level.rooms) savePreference(roomPreference + level.id, "0");
+          savePreference(unlockedPreference, String(Math.min(levels.length - 1, Math.max(levels.indexOf(level) + 1, Number(readPreference(unlockedPreference)) || 0))));
+          announcement.textContent = stageName + " 완료. Enter 키로 레벨 선택 화면을 여세요.";
+          audio.effect("complete");
+        }
       }
     }
     const entering = exitTime !== undefined && exitTime >= holdDoor && !complete;
     canvas.classList.toggle("is-moving", isBusy());
     if((walker.walking || entering) && now >= nextFootstep){
       audio.effect(walker.climbing ? "climb" : "step");
-      nextFootstep = now + (walker.climbing ? 265 : 285);
+      nextFootstep = now + (walker.climbing ? 265 : 285) / pace;
     }
 
     updateTutorial(now);
@@ -638,11 +667,13 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
           stage.illusionLinks.some((link):boolean => canProjectIllusion(stage, link, offsets)) ? "시점을 돌려 두 길의 끝을 맞추세요." :
             "청록색 다이얼을 눌러 회랑을 오른쪽으로 돌리세요." :
           connected.length ? "이어진 발판을 따라 이동하세요." : "발판을 밀고 사다리를 이용해 길의 끝을 맞추세요.") : undefined;
-    hud.draw({cue, complete, message: message.textContent, time: now - cueStarted, reducedMotion: reducedMotion.matches,
-      stageName, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext, instruction,
-      levelNumber: tutorial ? undefined : levels.indexOf(level), levelTitle: level.title, entryTime: now - stageStarted, levelsEnabled: true});
+    hud.draw({cue, complete: complete && !onRoomExit, message: message.textContent, time: now - cueStarted, reducedMotion: reducedMotion.matches,
+      stageName, roomProgress, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext, instruction,
+      levelNumber: tutorial ? undefined : levels.indexOf(level), levelTitle: level.title, entryTime: now - stageStarted, levelsEnabled: true,
+      fastWalk, cancelDisabled: !walker.walking || exitTime !== undefined});
 
-    setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null);
+    setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null, nearness);
+    setOccupied(walker.standing, reducedMotion.matches);
     update(now / 1000, complete);
     const headingDelta = MathUtils.euclideanModulo(exit.heading - exitHeading + Math.PI, Math.PI * 2) - Math.PI;
     const heading = exitTime === undefined ? walker.heading : exitHeading + headingDelta * MathUtils.smoothstep(exitTime, 0, 0.32);
@@ -664,7 +695,7 @@ function play(renderer:WebGLRenderer, level:Level, onSelect:()=>void, onNext?:()
     observer.disconnect();
     renderer.setAnimationLoop(null);
     scene.traverse((object):void => {
-      if(object instanceof Mesh){
+      if(object instanceof Mesh || object instanceof Line){
         object.geometry.dispose();
         if(Array.isArray(object.material)) for(const material of object.material) material.dispose();
         else object.material.dispose();
@@ -727,17 +758,35 @@ if(renderer){
     fade(0, 1, ():void => {next(); reveal();});
   }
   function loadLevel(index:number):void{
-    if(!levels[index]?.stage) return;
+    const level = levels[index];
+    if(!level?.stage) return;
+    const checkpoint = Number(readPreference(roomPreference + level.id));
+    loadRoom(index, Number.isInteger(checkpoint) && level.rooms?.[checkpoint] ? checkpoint : 0);
+  }
+  function loadRoom(index:number, room:number):void{
+    const level = levels[index];
+    const onRoomExit = level.rooms?.[room + 1] ? ():void => {
+      savePreference(roomPreference + level.id, String(room + 1));
+      fadeTo(():void => loadRoom(index, room + 1));
+    } : undefined;
+    const onNext = index > 0 && levels[index + 1]?.stage ? ():void => fadeTo(():void => loadLevel(index + 1)) : undefined;
     unmount?.();
-    unmount = play(renderer!, levels[index], ():void => fadeTo(showMenu), index > 0 && levels[index + 1]?.stage ? ():void => fadeTo(():void => loadLevel(index + 1)) : undefined);
+    unmount = play(renderer!, level, room, ():void => fadeTo(showMenu), onNext, onRoomExit);
   }
   function showMenu():void{
     unmount?.();
     audio.setTheme("selection");
     renderer!.domElement.dataset.stage = "selection";
+    delete renderer!.domElement.dataset.room;
     viewport.append(renderer!.domElement);
     viewport.parentElement!.dataset.theme = "selection";
-    unmount = showSelection(renderer!, document.querySelector<HTMLCanvasElement>("#hud")!, Math.min(playableCount, Math.max(1, Number(readPreference(unlockedPreference)) || 1)), (index):void => {loadLevel(index); reveal();}, ():void => fadeTo(():void => loadLevel(0)), ():void => {void audio.enable();}, ():void => {void audio.enable().then(():void => audio.effect("select"));}, ():void => settings.open(renderer!.domElement), ():void => playEffect("locked"), ():void => playEffect("button"));
+    const unlocked = Number(readPreference(unlockedPreference)) || 0;
+    // 구역 기록이 범위를 벗어나면 loadLevel과 같이 1구역으로 본다.
+    const rooms = levels.map(({id, rooms: list}):number => {
+      const checkpoint = Number(readPreference(roomPreference + id));
+      return Number.isInteger(checkpoint) && list?.[checkpoint] ? checkpoint : 0;
+    });
+    unmount = showSelection(renderer!, document.querySelector<HTMLCanvasElement>("#hud")!, Math.min(playableCount, Math.max(1, unlocked)), {cleared: unlocked - 1, rooms}, (index):void => {loadLevel(index); reveal();}, ():void => fadeTo(():void => loadLevel(0)), ():void => {void audio.enable();}, ():void => {void audio.enable().then(():void => audio.effect("select"));}, ():void => settings.open(renderer!.domElement), ():void => playEffect("locked"), ():void => playEffect("button"));
   }
   if(readPreference(tutorialCompletion) === "complete") showMenu();
   else loadLevel(0);
