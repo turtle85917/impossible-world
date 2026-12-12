@@ -35,6 +35,14 @@ interface HudState{
   levelsEnabled?:boolean;
   fastWalk?:boolean;
   cancelDisabled?:boolean;
+  stats?:ClearStats;
+}
+
+// 완료 창에 보여 주는 기록. time은 밀리초다.
+export interface ClearStats{
+  time:number;
+  interactions:number;
+  walks:number;
 }
 
 interface Hud{
@@ -84,8 +92,12 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
   }
 
   function bounds(action:HudAction):ButtonBounds{
-    if(action === "continue") return nextAvailable ? {x: (width - 262) / 2, y: height / 2 + 30, w: 126, h: 44} : {x: (width - 150) / 2, y: height / 2 + 30, w: 150, h: 44};
-    if(action === "next") return {x: (width - 262) / 2 + 136, y: height / 2 + 30, w: 126, h: 44};
+    if(action === "continue" || action === "retry" || action === "next"){
+      // 완료 창 버튼은 레벨 선택, 다시하기, (있으면) 다음 레벨 순서로 한 줄에 놓는다.
+      const row:HudAction[] = nextAvailable ? ["continue", "retry", "next"] : ["continue", "retry"];
+      const w = nextAvailable ? 96 : 120;
+      return {x: (width - row.length * w - (row.length - 1) * 10) / 2 + row.indexOf(action) * (w + 10), y: height / 2 + 46, w, h: 44};
+    }
     if(action === "levels"){
       const margin = Math.min(34, Math.max(14, width * 0.027));
       return {x: width - margin - 204, y: margin, w: 94, h: 46};
@@ -96,7 +108,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
   }
 
   function controlAt(x:number, y:number, complete:boolean, levelsEnabled:boolean):HudAction|undefined{
-    const actions:HudAction[] = complete ? ["settings", "reset", "continue"] : cancelShown ? ["settings", "reset", "speed", "cancel"] : ["settings", "reset", "speed"];
+    const actions:HudAction[] = complete ? ["settings", "reset", "continue", "retry"] : cancelShown ? ["settings", "reset", "speed", "cancel"] : ["settings", "reset", "speed"];
     if(complete && nextAvailable) actions.push("next");
     if(levelsEnabled) actions.push("levels");
     return actions.find((action):boolean => {
@@ -111,7 +123,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     const walkControl = action === "speed" || action === "cancel";
     ctx.globalAlpha = disabled ? 0.5 : 1;
     panel(x, y, w, h, dark ? "#493b64" : "#fffdf6ee");
-    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", action === "levels" ? "700 12px system-ui" : walkControl ? "800 15px system-ui" : dark ? "700 14px system-ui" : "700 25px system-ui", w - 12);
+    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", action === "levels" ? "700 12px system-ui" : walkControl ? "800 15px system-ui" : dark || action === "retry" ? "700 14px system-ui" : "700 25px system-ui", w - 12);
     ctx.globalAlpha = 1;
   }
 
@@ -213,7 +225,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     walkControlsY = bottom - 46;
   }
 
-  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, roomProgress, resetDisabled, nextLevel, levelNumber, levelTitle, entryTime = 0, levelsEnabled, fastWalk = false, cancelDisabled = true}:HudState):void{
+  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, roomProgress, resetDisabled, nextLevel, levelNumber, levelTitle, entryTime = 0, levelsEnabled, fastWalk = false, cancelDisabled = true, stats}:HudState):void{
     nextAvailable = !!nextLevel;
     // 정지 버튼은 걷는 동안에만 보이고 눌린다.
     cancelShown = !complete && !cancelDisabled;
@@ -246,12 +258,18 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     }
     if(message) label(message, width / 2, height - safeBottom - (cue ? 78 : 22), cue?.outline.length ? "#fff8ed" : "#443551", "700 13px system-ui");
     if(complete){
-      const w = Math.min(280, width - 32);
+      const w = Math.min(340, width - 32);
       panel(0, 0, width, height, "rgba(21, 15, 33, 0.36)", 0);
-      panel((width - w) / 2, height / 2 - 92, w, 184, "#fffaf1");
-      label("스테이지 완료", width / 2, height / 2 - 52, "#392c49", "800 23px system-ui", w - 20);
-      label("여행자가 문에 도착했어요.", width / 2, height / 2 - 18, "#665776", "600 13px system-ui");
+      panel((width - w) / 2, height / 2 - 112, w, 224, "#fffaf1");
+      label("스테이지 완료", width / 2, height / 2 - 76, "#392c49", "800 23px system-ui", w - 20);
+      label("여행자가 문에 도착했어요.", width / 2, height / 2 - 44, "#665776", "600 13px system-ui");
+      if(stats){
+        const seconds = Math.round(stats.time / 1000);
+        const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+        label(`걸린 시간 ${clock} · 조작 ${stats.interactions}회 · 걷기 ${stats.walks}회`, width / 2, height / 2 + 4, "#493b64", "700 13px system-ui", w - 24);
+      }
       button("continue", "레벨 선택");
+      button("retry", "다시하기");
       if(nextAvailable) button("next", "다음 레벨");
     }
     button("settings", "⚙");

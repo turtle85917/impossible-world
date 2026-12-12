@@ -49,6 +49,12 @@ export interface RotatorDefinition{
   docks:readonly {yaw:number; edges:readonly TilePair[]}[];
 }
 
+// 발판 옆면에서 물이 흘러내리는 장식. direction은 물이 떨어지는 옆면 쪽(수평 단위 벡터)이며, 길 연결에는 영향을 주지 않는다.
+export interface WaterfallDefinition{
+  tile:string;
+  direction:Position;
+}
+
 export interface StageDefinition{
   tiles:readonly TileDefinition[];
   physicalEdges:readonly TilePair[];
@@ -56,6 +62,7 @@ export interface StageDefinition{
   sliders:readonly SliderDefinition[];
   ladders:readonly LadderDefinition[];
   rotators?:readonly RotatorDefinition[];
+  waterfalls?:readonly WaterfallDefinition[];
   start:string;
   goal:string;
   goalYaw?:number;

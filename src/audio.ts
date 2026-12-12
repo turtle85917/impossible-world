@@ -1,6 +1,6 @@
 import type {LevelTheme} from "./levels";
 
-type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete"|"tutorial"|"door"|"select"|"button"|"locked";
+type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete"|"tutorial"|"door"|"select"|"button"|"locked"|"dialClose"|"dialOpen";
 export interface AudioVolumes{master:number; bgm:number; sfx:number;}
 export type MusicTheme = "selection"|LevelTheme;
 type SoundNote = readonly [midi:number, duration:number, volume:number, delay?:number, waveform?:OscillatorType];
@@ -20,6 +20,9 @@ const effects:Record<AudioEffect, readonly SoundNote[]> = {
   tutorial: [[74, 0.15, 0.045], [81, 0.22, 0.038, 0.072]],
   door: [[48, 0.37, 0.045, 0, "triangle"], [60, 0.32, 0.023, 0.14]],
   pick: [[69, 0.13, 0.038]],
+  // 회랑에 올라서면 다이얼이 조여 드는 낮은 두 음, 내려서면 풀려나는 오르는 두 음.
+  dialClose: [[62, 0.09, 0.03, 0, "triangle"], [55, 0.16, 0.028, 0.06, "triangle"]],
+  dialOpen: [[55, 0.09, 0.026, 0, "triangle"], [62, 0.18, 0.026, 0.06, "triangle"]],
   step: [[46, 0.085, 0.022, 0, "triangle"]],
   climb: [[53, 0.12, 0.028, 0, "triangle"], [63, 0.09, 0.014, 0.018]],
   dock: [[57, 0.21, 0.068, 0, "triangle"], [69, 0.24, 0.026, 0.035]],
@@ -111,6 +114,9 @@ const arrangements:Record<"start"|"middle"|"late"|"finale", MusicArrangement> = 
     echoDelay: 1.5,
   },
 };
+
+// 곡마다 체감 음량을 맞추는 배율. 후반곡은 저음 위주라 같은 진폭에서도 작게 들려(A-가중 기준 시작곡보다 약 9.5dB 낮음) 키우고, 밝은 곡은 줄인다.
+const themeGain:Record<MusicTheme, number> = {selection: 1, start: 0.5, middle: 0.68, late: 1.9, finale: 0.85};
 
 function makeLoop(context:AudioContext, theme:MusicTheme):AudioBuffer{
   const arrangement = theme === "selection" ? undefined : arrangements[theme];
@@ -212,7 +218,7 @@ export function createAudio():GameAudio{
 
     const output = context.createGain();
     output.gain.setValueAtTime(0, now);
-    output.gain.setTargetAtTime(0.8 * volumes.bgm, now, 0.035);
+    output.gain.setTargetAtTime(0.8 * volumes.bgm * themeGain[theme], now, 0.035);
     output.connect(masterGain);
 
     const music = context.createBufferSource();
@@ -275,7 +281,7 @@ export function createAudio():GameAudio{
     if(!context) return;
     masterGain?.gain.setTargetAtTime(volumes.master, context.currentTime, 0.02);
     effectGain?.gain.setTargetAtTime(volumes.sfx, context.currentTime, 0.02);
-    playback?.output.gain.setTargetAtTime(0.8 * volumes.bgm, context.currentTime, 0.02);
+    if(playback) playback.output.gain.setTargetAtTime(0.8 * volumes.bgm * themeGain[playback.theme], context.currentTime, 0.02);
   }
 
   function setTheme(next:MusicTheme):void{

@@ -8,6 +8,9 @@ import {
   LineBasicMaterial,
   Line,
   BufferGeometry,
+  CanvasTexture,
+  DoubleSide,
+  RepeatWrapping,
   Color,
   Mesh,
   MeshBasicMaterial,
@@ -63,9 +66,7 @@ interface SeamMark{
   activeColor:string;
   endFaces:BoxGeometry["groups"];
   edges:Line[];
-  liftPins:Mesh[];
-  atLift:boolean;
-  keys:string[];
+  key:string;
 }
 
 interface Dial{
@@ -96,6 +97,45 @@ interface ExitAnimation{
 
 const stone = (color:string):MeshStandardMaterial => new MeshStandardMaterial({color, roughness: 0.85});
 const paint = (color:string):MeshBasicMaterial => new MeshBasicMaterial({color});
+
+// 발판 옆면의 돌 물받이와, 아래로 흐르며 옅어지는 물줄기. 흐름은 무늬 텍스처를 내려 보내 표현한다.
+function waterfall(parent:Group, direction:Position):CanvasTexture{
+  const fall = new Group();
+  fall.rotation.y = Math.atan2(direction[0], direction[2]);
+  parent.add(fall);
+  block(fall, 1.02, 0.09, 0.2, stone("#9bb9bd"), 0, -0.05, TILE_SIZE / 2 + 0.08);
+  block(fall, 0.86, 0.03, 0.16, stone("#7fb4c8"), 0, 0.005, TILE_SIZE / 2 + 0.08);
+  const streaks = document.createElement("canvas");
+  streaks.width = 64;
+  streaks.height = 256;
+  const ctx = streaks.getContext("2d")!;
+  ctx.fillStyle = "#8fd3e8";
+  ctx.fillRect(0, 0, 64, 256);
+  for(let i = 0; i < 46; i++){
+    ctx.fillStyle = i % 3 ? "#d9f4fb" : "#5fb3cf";
+    ctx.globalAlpha = 0.35 + (i * 37 % 10) / 20;
+    ctx.fillRect(i * 23 % 64, i * 71 % 256, 2 + i % 3, 20 + i * 13 % 50);
+  }
+  const map = new CanvasTexture(streaks);
+  map.colorSpace = "srgb";
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.repeat.set(1.6, 2.5);
+  const fade = document.createElement("canvas");
+  fade.width = 4;
+  fade.height = 128;
+  const fadeCtx = fade.getContext("2d")!;
+  const gradient = fadeCtx.createLinearGradient(0, 0, 0, 128);
+  gradient.addColorStop(0, "#ffffff");
+  gradient.addColorStop(0.55, "#bbbbbb");
+  gradient.addColorStop(1, "#000000");
+  fadeCtx.fillStyle = gradient;
+  fadeCtx.fillRect(0, 0, 4, 128);
+  const height = 9;
+  const sheet = new Mesh(new PlaneGeometry(0.82, height), new MeshBasicMaterial({map, alphaMap: new CanvasTexture(fade), transparent: true, opacity: 0.88, side: DoubleSide, depthWrite: false}));
+  sheet.position.set(0, -height / 2 - 0.02, TILE_SIZE / 2 + 0.16);
+  fall.add(sheet);
+  return map;
+}
 
 function block(parent:Object3D, width:number, height:number, depth:number, material:Material|Material[], x:number, y:number, z:number):Mesh<BoxGeometry, Material|Material[]>{
   const mesh = new Mesh(new BoxGeometry(width, height, depth), material);
@@ -637,6 +677,7 @@ export function createStageScene(stage:StageDefinition):StageScene{
   }
 
   for(const ladder of stage.ladders) buildLadder(scene, ladder);
+  const waterfalls = (stage.waterfalls ?? []).map(({tile, direction}):CanvasTexture => waterfall(tileGroups.get(tile)!, direction));
   for(const slider of stage.sliders) setSliderOffset(slider.tile, slider.initialOffset ?? slider.distance);
 
   const railMarker = stone("#69a696");
@@ -669,16 +710,19 @@ export function createStageScene(stage:StageDefinition):StageScene{
   const endFaceCounts = new Map<BoxGeometry["groups"][number], number>();
   // 같은 착시로 이어지는 두 변만 같은 색을 띤다. 한 변을 여러 착시가 함께 쓰면 착시마다 변과 나란한 줄을 하나씩 긋는다.
   const markedEdges = new Map<string, {group:Group; direction:Vector3; links:IllusionLink[]}>();
-  stage.illusionLinks.forEach((link, index):void => {
+  // 같은 두 대상(회랑은 회랑 전체, 그 밖은 발판)을 잇는 착시는 어느 팔로 이어지든 한 연결이므로 같은 색을 쓴다.
+  const pairKey = ({a, b}:IllusionLink):string => [a, b].map((id):string => rotatorByTile.get(id)?.id ?? id).sort().join("|");
+  const pairColors = [...new Set(stage.illusionLinks.map(pairKey))];
+  stage.illusionLinks.forEach((link):void => {
     const {a, b, aEdge, bEdge} = link;
-    const atLift = !!link.rotation || [a, b].some((tile):boolean => Boolean(sliderByTile.get(tile)?.axis[1]));
-    const idle = new Color(seamPalette[index % seamPalette.length]);
+    const idle = new Color(seamPalette[pairColors.indexOf(pairKey(link)) % seamPalette.length]);
     const idleColor = "#" + idle.getHexString();
     const activeColor = "#" + idle.clone().lerp(new Color("#ffffff"), 0.5).getHexString();
-    const material = new MeshStandardMaterial({color: idleColor, emissive: activeColor, roughness: 0.8});
+    // 같은 색 연결은 재질도 함께 써서, 어느 쪽이 이어지든 표식 전체가 함께 밝아진다.
+    const material = [...seamMarks.values()].find(({key}):boolean => key === pairKey(link))?.material ?? new MeshStandardMaterial({color: idleColor, emissive: activeColor, roughness: 0.8});
     const endFaces:BoxGeometry["groups"] = [];
     const edges:Line[] = [];
-    seamMarks.set(link, {material, idleColor, activeColor, endFaces, edges, liftPins: [], atLift, keys: []});
+    seamMarks.set(link, {material, idleColor, activeColor, endFaces, edges, key: pairKey(link)});
     for(const [id, position] of [[a, aEdge], [b, bEdge]] as const){
       const center = tilePositions.get(id);
       const group = tileGroups.get(id);
@@ -697,27 +741,22 @@ export function createStageScene(stage:StageDefinition):StageScene{
       const marked = markedEdges.get(key);
       if(marked) marked.links.push(link);
       else markedEdges.set(key, {group, direction, links: [link]});
-      seamMarks.get(link)!.keys.push(key);
     }
   });
-  const marksByEdge = new Map<string, Mesh[]>();
-  for(const [key, {group, direction, links}] of markedEdges){
-    const marks:Mesh[] = [];
-    marksByEdge.set(key, marks);
+  for(const {group, direction, links} of markedEdges.values()){
     const place = (link:IllusionLink, depth:number, length:number, width:number):void => {
       const pin = direction.clone().multiplyScalar(TILE_SIZE * depth);
       const mark = block(group, length, 0.008, width, seamMarks.get(link)!.material, pin.x, MARK_CLEARANCE, pin.z);
       mark.rotation.y = Math.atan2(direction.x, direction.z);
       mark.castShadow = false;
       mark.receiveShadow = false;
-      marks.push(mark);
     };
-    if(links.length === 1){
+    // 같은 색 연결만 지나는 변은 한 줄짜리 표식으로 그린다.
+    if(new Set(links.map(pairKey)).size === 1){
       // 변 길이의 대부분을 덮는 띠와, 안쪽으로 짧아지는 두 줄로 그 변을 가리킨다.
       for(const [depth, length, width] of [[0.44, 0.86, 0.055], [0.36, 0.2, 0.06], [0.3, 0.1, 0.05]]) place(links[0], depth, length, width);
     }else links.forEach((link, row):void => place(link, 0.45 - row * 0.075, 0.86, 0.05));
   }
-  for(const mark of seamMarks.values()) if(mark.atLift) for(const key of mark.keys) mark.liftPins.push(...marksByEdge.get(key)!);
 
   function setSliderOffset(tile:string, offset:number):void{
     const visual = sliding.get(tile);
@@ -750,16 +789,12 @@ export function createStageScene(stage:StageDefinition):StageScene{
       visual.accent.emissiveIntensity = id === activeSlider ? 0.42 : id === hovered ? 0.21 : visual.offset === 0 ? 0.14 : 0.05;
     }
     for(const [face, count] of endFaceCounts) face.count = count;
-    for(const {edges, liftPins} of seamMarks.values()){
-      for(const edge of edges) edge.visible = true;
-      for(const pin of liftPins) pin.visible = true;
-    }
-    for(const [link, {material, idleColor, activeColor, endFaces, edges, liftPins}] of seamMarks){
+    for(const {edges} of seamMarks.values()) for(const edge of edges) edge.visible = true;
+    // 이어진 착시의 표식은 감추지 않고 밝은 색으로 깜박인다. 외곽선만 감춰 두 변이 한 길처럼 보이게 한다.
+    for(const [link, {material, idleColor, activeColor, endFaces, edges, key}] of seamMarks){
       const aligned = activeLinks.includes(link);
-      if(aligned){
-        for(const pin of liftPins) pin.visible = false;
-        for(const edge of edges) edge.visible = false;
-      }
+      if(aligned) for(const edge of edges) edge.visible = false;
+      if(!aligned && activeLinks.some((other):boolean => seamMarks.get(other)?.key === key)) continue;
       material.color.set(aligned ? activeColor : idleColor);
       // 이음매가 열리면 단면이 뒤쪽 발판의 윗면을 가리지 않게 한다.
       if(aligned) for(const face of endFaces) face.count = 0;
@@ -767,10 +802,14 @@ export function createStageScene(stage:StageDefinition):StageScene{
   }
 
   function update(time:number, complete:boolean):void{
+    for(const map of waterfalls) map.offset.y = time * 0.7;
+    // 평소에도 천천히 숨 쉬듯 빛나고, 시점이 맞아 갈수록 밝아진다. 같은 색 연결은 가장 가까운 쪽을 따른다.
+    const glow = new Map<MeshStandardMaterial, {aligned:boolean; near:number}>();
     for(const [link, {material}] of seamMarks){
-      // 평소에도 천천히 숨 쉬듯 빛나고, 시점이 맞아 갈수록 밝아진다.
-      material.emissiveIntensity = alignedLinks.includes(link) ? 0.66 + Math.sin(time * 4.3) * 0.19 : 0.2 + Math.sin(time * 1.7) * 0.07 + (nearLinks.get(link) ?? 0) * 0.42;
+      const state = glow.get(material) ?? {aligned: false, near: 0};
+      glow.set(material, {aligned: state.aligned || alignedLinks.includes(link), near: Math.max(state.near, nearLinks.get(link) ?? 0)});
     }
+    for(const [material, {aligned, near}] of glow) material.emissiveIntensity = aligned ? 0.66 + Math.sin(time * 4.3) * 0.19 : 0.2 + Math.sin(time * 1.7) * 0.07 + near * 0.42;
     const delta = Math.min(0.1, Math.max(0, time - lastTime));
     lastTime = time;
     for(const [id, dial] of dials){

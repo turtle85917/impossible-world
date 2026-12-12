@@ -9,7 +9,7 @@ import {showSelection} from "./selection";
 import {createSettings} from "./settings";
 import {getTilePosition, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition, type StageDefinition} from "./stage";
 import {Walker} from "./walk";
-import {createHud, tutorialSteps, type ScreenPoint, type TutorialCue} from "./tutorial";
+import {createHud, tutorialSteps, type ClearStats, type ScreenPoint, type TutorialCue} from "./tutorial";
 import "./style.css";
 
 const viewport = document.querySelector<HTMLElement>("#viewport")!;
@@ -78,7 +78,8 @@ function makeRenderer():WebGLRenderer|undefined{
   }
 }
 
-function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>void, onNext?:()=>void, onRoomExit?:()=>void):()=>void{
+// carried: 앞 구역까지 쌓인 기록. 여러 구역 레벨은 완료 창에 레벨 전체 기록을 보여 준다.
+function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>void, onNext?:()=>void, onRoomExit?:(stats:ClearStats)=>void, carried:ClearStats = {time: 0, interactions: 0, walks: 0}):()=>void{
   const stage:StageDefinition = level.rooms?.[room] ?? level.stage!;
   audio.setTheme(level.theme);
   const tutorial = level.id === "tutorial";
@@ -161,7 +162,15 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
   let exitCameraFrom = 0;
   const exitPosition = new Vector3();
   const holdDoor = 0.69;
-  const enterDuration = 0.89;
+  // 문 앞에서는 문 쪽으로 다가가며 확대하고, 천천히 들어간 뒤 조금 물러난 다음 완료 창을 띄운다.
+  const enterDuration = 1.7;
+  const settleDuration = 0.75;
+  let occupiedRotator:string|undefined;
+  let runStarted = performance.now();
+  let interactions = carried.interactions;
+  let walks = carried.walks;
+  let clearTime = 0;
+  const settledOffsets = new Map<string, number>();
   let step = 0;
   let cueStarted = 0;
   const stageStarted = performance.now();
@@ -320,6 +329,11 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
       const next = reducedMotion.matches || Math.abs(current - target) < 0.008 ? target : MathUtils.damp(current, target, 23, delta);
       offsets.set(slider.tile, next);
       setSliderOffset(slider.tile, next);
+      // 발판이 다른 정지 위치에 멈췄을 때만 조작 한 번으로 센다.
+      if(next === target && (settledOffsets.get(slider.tile) ?? slider.initialOffset ?? slider.distance) !== target){
+        interactions++;
+        settledOffsets.set(slider.tile, target);
+      }
     }
   }
 
@@ -351,6 +365,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     const angle = rotatorYaw(rotator, offsets);
     if(angle !== rotationTargets.get(rotator.id)) return;
     rotationTargets.set(rotator.id, angle + Math.PI / 2);
+    interactions++;
     audio.effect("pick");
   }
 
@@ -422,6 +437,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
       audio.effect("pick");
       targetYaw = yaw;
       walker.setRoute(route);
+      walks++;
       cancelInput();
       canvas.classList.add("is-moving");
       setHover(null);
@@ -449,6 +465,14 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     nextFootstep = 0;
     exitTime = undefined;
     exit.setOpen(0);
+    runStarted = performance.now();
+    settledOffsets.clear();
+    interactions = carried.interactions;
+    walks = carried.walks;
+    camera.zoom = 1;
+    camera.updateProjectionMatrix();
+    focus.set(...stage.camera.focus);
+    occupiedRotator = rotators.find(({tiles}):boolean => tiles.includes(walker.standing))?.id;
     character.root.visible = true;
     for(const rotator of rotators){
       offsets.set(rotator.id, rotator.initialYaw);
@@ -500,7 +524,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     }else if(action === "levels"){
       playEffect("button");
       if(!isBusy()) onSelect();
-    }else if(action === "reset"){
+    }else if(action === "reset" || action === "retry"){
       playEffect("button");
       reset();
     }else if(action === "speed"){
@@ -636,12 +660,20 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
       exitTime += delta;
       exit.setOpen(MathUtils.smoothstep(exitTime, 0.12, holdDoor));
       yaw = targetYaw = MathUtils.lerp(exitCameraFrom, exitViewYaw, MathUtils.smoothstep(exitTime, 0, holdDoor));
+      // 들어간 뒤에는 확대와 시점을 문 앞에 서기 전의 카메라로 되돌린다.
+      const settle = MathUtils.smoothstep(exitTime, holdDoor + enterDuration, holdDoor + enterDuration + settleDuration);
+      const closeUp = reducedMotion.matches ? 0 : MathUtils.smoothstep(exitTime, 0, holdDoor) - settle;
+      yaw = targetYaw = MathUtils.lerp(yaw, exitCameraFrom, settle);
+      focus.set(...stage.camera.focus).lerp(exit.start, 0.7 * closeUp);
+      camera.zoom = 1 + 0.75 * closeUp;
+      camera.updateProjectionMatrix();
       frameCamera();
       exitPosition.lerpVectors(exit.start, exit.end, MathUtils.smoothstep(exitTime, holdDoor, holdDoor + enterDuration));
-      if(exitTime >= holdDoor + enterDuration){
+      if(exitTime >= holdDoor + enterDuration + settleDuration){
         character.root.visible = false;
         complete = true;
-        if(onRoomExit) onRoomExit();
+        clearTime = carried.time + performance.now() - runStarted;
+        if(onRoomExit) onRoomExit({time: clearTime, interactions, walks});
         else {
           if(tutorial) savePreference(tutorialCompletion, "complete");
           if(level.rooms) savePreference(roomPreference + level.id, "0");
@@ -652,7 +684,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
         }
       }
     }
-    const entering = exitTime !== undefined && exitTime >= holdDoor && !complete;
+    const entering = exitTime !== undefined && exitTime >= holdDoor && exitTime < holdDoor + enterDuration && !complete;
     canvas.classList.toggle("is-moving", isBusy());
     if((walker.walking || entering) && now >= nextFootstep){
       audio.effect(walker.climbing ? "climb" : "step");
@@ -663,12 +695,15 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     if(message.textContent && now > messageUntil) message.textContent = "";
     const cue = tutorial && !isBusy() && !complete ? makeCue() : undefined;
     hud.draw({cue, complete: complete && !onRoomExit, message: message.textContent, time: now - cueStarted, reducedMotion: reducedMotion.matches,
-      stageName, roomProgress, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext,
+      stageName, roomProgress, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext, stats: complete ? {time: clearTime, interactions, walks} : undefined,
       levelNumber: tutorial ? undefined : levels.indexOf(level), levelTitle: level.title, entryTime: now - stageStarted, levelsEnabled: true,
       fastWalk, cancelDisabled: !walker.walking || exitTime !== undefined});
 
     setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null, nearness);
     setOccupied(walker.standing, reducedMotion.matches);
+    const standingRotator = rotators.find(({tiles}):boolean => tiles.includes(walker.standing))?.id;
+    if(standingRotator !== occupiedRotator) audio.effect(standingRotator ? "dialClose" : "dialOpen");
+    occupiedRotator = standingRotator;
     update(now / 1000, complete);
     const headingDelta = MathUtils.euclideanModulo(exit.heading - exitHeading + Math.PI, Math.PI * 2) - Math.PI;
     const heading = exitTime === undefined ? walker.heading : exitHeading + headingDelta * MathUtils.smoothstep(exitTime, 0, 0.32);
@@ -758,15 +793,15 @@ if(renderer){
     const checkpoint = Number(readPreference(roomPreference + level.id));
     loadRoom(index, Number.isInteger(checkpoint) && level.rooms?.[checkpoint] ? checkpoint : 0);
   }
-  function loadRoom(index:number, room:number):void{
+  function loadRoom(index:number, room:number, carried?:ClearStats):void{
     const level = levels[index];
-    const onRoomExit = level.rooms?.[room + 1] ? ():void => {
+    const onRoomExit = level.rooms?.[room + 1] ? (stats:ClearStats):void => {
       savePreference(roomPreference + level.id, String(room + 1));
-      fadeTo(():void => loadRoom(index, room + 1));
+      fadeTo(():void => loadRoom(index, room + 1, stats));
     } : undefined;
     const onNext = index > 0 && levels[index + 1]?.stage ? ():void => fadeTo(():void => loadLevel(index + 1)) : undefined;
     unmount?.();
-    unmount = play(renderer!, level, room, ():void => fadeTo(showMenu), onNext, onRoomExit);
+    unmount = play(renderer!, level, room, ():void => fadeTo(showMenu), onNext, onRoomExit, carried);
   }
   function showMenu():void{
     unmount?.();

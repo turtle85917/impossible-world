@@ -1,5 +1,5 @@
 export type SlideAxis = "horizontal"|"vertical";
-export type HudAction = "settings"|"reset"|"continue"|"next"|"levels"|"speed"|"cancel";
+export type HudAction = "settings"|"reset"|"continue"|"retry"|"next"|"levels"|"speed"|"cancel";
 
 interface GameInput{
   controlAt(x:number, y:number):HudAction|undefined;

@@ -55,6 +55,8 @@ export const levelFour:StageDefinition = {
     {id: "final-west", position: [0.4, 1.5, -10], group: "near"},
     {id: "finish", position: [-0.8, 1.5, -10], group: "near"},
   ],
+  // 수로 모퉁이 옆 칸의 남쪽 옆면(회전 회랑 쪽)으로 물이 흘러내린다.
+  waterfalls: [{tile: "canal-west", direction: [0, 0, 1]}],
   physicalEdges: [
     ["entry-start", "entry-north"],
     ["entry-north", "entry-corner"],
