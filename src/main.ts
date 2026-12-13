@@ -6,6 +6,7 @@ import {areEndpointsDocked, canProjectIllusion, findRoute, getIllusionAlignment,
 import {createStageScene} from "./scene";
 import {levels, playableCount, type Level} from "./levels";
 import {showSelection} from "./selection";
+import {toggleFullscreen} from "./fullscreen";
 import {createSettings} from "./settings";
 import {getTilePosition, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition, type StageDefinition} from "./stage";
 import {Walker} from "./walk";
@@ -521,6 +522,9 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     if(complete && onRoomExit) return;
     if(action === "settings"){
       settings.open(canvas);
+    }else if(action === "fullscreen"){
+      playEffect("button");
+      toggleFullscreen();
     }else if(action === "levels"){
       playEffect("button");
       if(!isBusy()) onSelect();
@@ -563,6 +567,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
       const normalized = key.toLowerCase();
       if(key === "Shift") activateControl("speed");
       else if(normalized === 'm') activateControl("settings");
+      else if(normalized === 'f') activateControl("fullscreen");
       else if(normalized === 'r') activateControl("reset");
       else if(complete && (key === "Enter" || key === ' ')) activateControl("continue");
       else if(!tutorial && /^[1-9]$/.test(key)){

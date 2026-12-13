@@ -1,5 +1,6 @@
 import {AmbientLight, BoxGeometry, CanvasTexture, CircleGeometry, Color, DirectionalLight, EdgesGeometry, Euler, Group, LineBasicMaterial, LineSegments, MathUtils, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Quaternion, Raycaster, RingGeometry, Scene, Vector2, Vector3, WebGLRenderer} from "three";
 import {levels, type Level} from "./levels";
+import {drawFullscreenIcon, toggleFullscreen} from "./fullscreen";
 
 const numerals = ["I", "II", "III", "IV", "V", "VI"];
 const themeNames = {start: "여행의 시작", middle: "여행 중반", late: "여행 후반", finale: "여행 마무리"};
@@ -208,6 +209,11 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     hud.fillStyle = "#493b64";
     hud.font = "700 25px system-ui";
     hud.fillText("⚙", settings.x + 23, settings.y + 23);
+    hud.fillStyle = "#fffaf1";
+    hud.beginPath();
+    hud.roundRect(settings.x - 54, settings.y, 46, 46, 12);
+    hud.fill();
+    drawFullscreenIcon(hud, settings.x - 31, settings.y + 23, "#493b64");
     hud.globalAlpha = 1;
     if(transition && !swallowing){
       const progress = reducedMotion.matches ? 1 : Math.min(1, (now - transition.started) / 900);
@@ -283,6 +289,11 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
       onSettings();
       return;
     }
+    if(event.clientX >= settings.x - 54 && event.clientX <= settings.x - 8 && event.clientY >= settings.y && event.clientY <= settings.y + 46){
+      onButton();
+      toggleFullscreen();
+      return;
+    }
     if(Math.abs(event.clientX - width / 2) < 100 && event.clientY > height - 78){
       onButton();
       onTutorial();
@@ -309,6 +320,10 @@ export function showSelection(renderer:WebGLRenderer, hudCanvas:HTMLCanvasElemen
     }else if(event.key === '7' && eclipse){
       finaleHover = true;
       select(7);
+      event.preventDefault();
+    }else if(event.key.toLowerCase() === 'f'){
+      onButton();
+      toggleFullscreen();
       event.preventDefault();
     }else if(event.key.toLowerCase() === 't'){
       onButton();

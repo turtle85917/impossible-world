@@ -1,3 +1,6 @@
+import type {HudAction} from "./input";
+import {drawFullscreenIcon} from "./fullscreen";
+
 export const tutorialSteps = [
   {action: "right", text: "청록색 발판을 오른쪽으로 밀어 주세요."},
   {action: "tap", text: "사다리 위쪽 발판을 눌러 올라가세요."},
@@ -100,15 +103,15 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     }
     if(action === "levels"){
       const margin = Math.min(34, Math.max(14, width * 0.027));
-      return {x: width - margin - 204, y: margin, w: 94, h: 46};
+      return {x: width - margin - 258, y: margin, w: 94, h: 46};
     }
     const margin = Math.min(34, Math.max(14, width * 0.027));
     if(action === "speed" || action === "cancel") return {x: width - margin - (action === "speed" ? 46 : 100), y: walkControlsY, w: 46, h: 46};
-    return {x: width - margin - (action === "reset" ? 46 : 100), y: margin, w: 46, h: 46};
+    return {x: width - margin - (action === "reset" ? 46 : action === "settings" ? 100 : 154), y: margin, w: 46, h: 46};
   }
 
   function controlAt(x:number, y:number, complete:boolean, levelsEnabled:boolean):HudAction|undefined{
-    const actions:HudAction[] = complete ? ["settings", "reset", "continue", "retry"] : cancelShown ? ["settings", "reset", "speed", "cancel"] : ["settings", "reset", "speed"];
+    const actions:HudAction[] = complete ? ["settings", "fullscreen", "reset", "continue", "retry"] : cancelShown ? ["settings", "fullscreen", "reset", "speed", "cancel"] : ["settings", "fullscreen", "reset", "speed"];
     if(complete && nextAvailable) actions.push("next");
     if(levelsEnabled) actions.push("levels");
     return actions.find((action):boolean => {
@@ -123,7 +126,8 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     const walkControl = action === "speed" || action === "cancel";
     ctx.globalAlpha = disabled ? 0.5 : 1;
     panel(x, y, w, h, dark ? "#493b64" : "#fffdf6ee");
-    label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", action === "levels" ? "700 12px system-ui" : walkControl ? "800 15px system-ui" : dark || action === "retry" ? "700 14px system-ui" : "700 25px system-ui", w - 12);
+    if(action === "fullscreen") drawFullscreenIcon(ctx, x + w / 2, y + h / 2, "#493b64");
+    else label(glyph, x + w / 2, y + h / 2, dark ? "#ffffff" : "#493b64", action === "levels" ? "700 12px system-ui" : walkControl ? "800 15px system-ui" : dark || action === "retry" ? "700 14px system-ui" : "700 25px system-ui", w - 12);
     ctx.globalAlpha = 1;
   }
 
@@ -273,6 +277,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       if(nextAvailable) button("next", "다음 레벨");
     }
     button("settings", "⚙");
+    button("fullscreen", "");
     button("reset", '↺', resetDisabled);
     if(levelsEnabled) button("levels", "레벨 선택");
     if(!complete){
@@ -284,5 +289,4 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
 
   return {resize, draw, controlAt};
 }
-import type {HudAction} from "./input";
 
