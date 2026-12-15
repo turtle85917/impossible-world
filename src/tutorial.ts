@@ -39,6 +39,8 @@ interface HudState{
   fastWalk?:boolean;
   cancelDisabled?:boolean;
   stats?:ClearStats;
+  // 배경이 어두운 구역(관측 돔)에서는 글자를 밝게 쓴다.
+  dark?:boolean;
 }
 
 // 완료 창에 보여 주는 기록. time은 밀리초다.
@@ -229,7 +231,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     walkControlsY = bottom - 46;
   }
 
-  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, roomProgress, resetDisabled, nextLevel, levelNumber, levelTitle, entryTime = 0, levelsEnabled, fastWalk = false, cancelDisabled = true, stats}:HudState):void{
+  function draw({cue, complete, message, time = 0, reducedMotion = false, stageName, roomProgress, resetDisabled, nextLevel, levelNumber, levelTitle, entryTime = 0, levelsEnabled, fastWalk = false, cancelDisabled = true, stats, dark = false}:HudState):void{
     nextAvailable = !!nextLevel;
     // 정지 버튼은 걷는 동안에만 보이고 눌린다.
     cancelShown = !complete && !cancelDisabled;
@@ -239,7 +241,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
     if(stageName){
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillStyle = "#4c3e60";
+      ctx.fillStyle = dark ? "#e4e0fa" : "#4c3e60";
       ctx.font = "700 13px system-ui";
       ctx.fillText(stageName, 14, 27, Math.max(90, Math.min(240, (levelsEnabled ? bounds("levels").x : width - 14) - 22)));
       if(roomProgress){
@@ -251,7 +253,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       const fade = reducedMotion ? 1 : Math.min(1, entryTime / 550, (3100 - entryTime) / 650);
       ctx.save();
       ctx.globalAlpha = Math.max(0, fade);
-      ctx.fillStyle = "#493850";
+      ctx.fillStyle = dark ? "#f1ecff" : "#493850";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.font = "700 33px Georgia, serif";
@@ -260,7 +262,7 @@ export function createHud(canvas:HTMLCanvasElement):Hud{
       animatedLabel(levelTitle ?? "", Math.max(126, height * 0.13 + 36), reducedMotion ? 0 : 7 * (1 - Math.min(1, entryTime / 1100)));
       ctx.restore();
     }
-    if(message) label(message, width / 2, height - safeBottom - (cue ? 78 : 22), cue?.outline.length ? "#fff8ed" : "#443551", "700 13px system-ui");
+    if(message) label(message, width / 2, height - safeBottom - (cue ? 78 : 22), cue?.outline.length || dark ? "#fff8ed" : "#443551", "700 13px system-ui");
     if(complete){
       const w = Math.min(340, width - 32);
       panel(0, 0, width, height, "rgba(21, 15, 33, 0.36)", 0);

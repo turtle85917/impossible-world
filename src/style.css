@@ -54,6 +54,58 @@ button:focus-visible, canvas:focus-visible{
   background: radial-gradient(ellipse at 48% 42%, #dbd6ee 0%, #aaa8cc 56%, #777f9e 100%);
 }
 
+/* 구역 테마 배경: 레벨 테마보다 우선한다. */
+.stage[data-theme][data-look="reservoir"]{
+  background: radial-gradient(ellipse at 48% 40%, #eef6f4 0%, #bcd6d6 52%, #7fa3ad 100%);
+}
+
+.stage[data-theme][data-look="dock"]{
+  background: linear-gradient(180deg, #e9ded0 0%, #c9c6bd 48%, #7e9aa0 76%, #5b7a84 100%);
+}
+
+.stage[data-theme][data-look="orrery"]{
+  background: radial-gradient(ellipse at 50% 40%, #6b5236 0%, #3d2c20 55%, #1d1510 100%);
+}
+
+.stage[data-theme][data-look="well"]{
+  background: radial-gradient(ellipse at 50% 30%, #456f70 0%, #213c40 52%, #0c181b 100%);
+}
+
+.stage[data-theme][data-look="orbit"]{
+  background: radial-gradient(#ffffff44 1px, transparent 1.5px) 11px 7px / 53px 53px, radial-gradient(ellipse at 48% 40%, #5b4a86 0%, #33284f 56%, #171228 100%);
+}
+
+.stage[data-theme][data-look="dome"]{
+  background: radial-gradient(#ffffff55 1px, transparent 1.5px) 0 0 / 46px 46px, radial-gradient(#ffffff33 1px, transparent 1.5px) 23px 17px / 61px 61px, radial-gradient(ellipse at 50% 38%, #4b4f86 0%, #282b55 58%, #14162f 100%);
+}
+
+.stage[data-theme][data-look="garden"]{
+  background: radial-gradient(circle at 72% 22%, #ffffffcc 0%, #f4f6ff55 6%, transparent 12%), radial-gradient(ellipse at 48% 42%, #eef1f8 0%, #c3cad9 55%, #8d97ae 100%);
+}
+
+.stage[data-theme][data-look="bridge"]{
+  background: linear-gradient(180deg, #f2f2f2 0%, #cfcfcf 46%, #8b8b8b 100%);
+}
+
+.stage[data-theme][data-look="towers"]{
+  background: radial-gradient(ellipse at 50% 38%, #f6dccb 0%, #d9a690 55%, #94604f 100%);
+}
+
+.stage[data-theme][data-look="star"]{
+  background: radial-gradient(#fff3c477 1px, transparent 1.6px) 7px 13px / 43px 43px, radial-gradient(ellipse at 50% 35%, #3d4478 0%, #1f2348 58%, #0d0f24 100%);
+}
+
+.stage[data-theme][data-look="clock"]{
+  background: radial-gradient(ellipse at 50% 40%, #6e4a30 0%, #432c1c 55%, #1e130b 100%);
+}
+
+/* 일식의 문: 금빛 고리를 두른 검은 해를 배경에 그려, 시점을 돌려도 화면의 같은 자리에 머물게 한다. */
+.stage[data-theme][data-look="eclipse"]{
+  background:
+    radial-gradient(circle at 50% 44%, #0b0a10 0 30vmin, #f2c86a calc(30vmin + 1px) 31.4vmin, transparent calc(31.4vmin + 1px)),
+    radial-gradient(ellipse at 50% 40%, #3a3446 0%, #1c1824 58%, #08070b 100%);
+}
+
 .stage[data-theme="finale"]{
   background: radial-gradient(ellipse at 48% 42%, #d9c4be 0%, #8e7996 55%, #4a526a 100%);
 }

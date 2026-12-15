@@ -1,4 +1,4 @@
-import {shiftTilePoint, TILE_SIZE, type IllusionLink, type LadderDefinition, type Position, type RotatorDefinition, type SliderDefinition, type StageDefinition, type TileDefinition} from "../stage";
+import {shiftTilePoint, TILE_SIZE, type IllusionLink, type LadderDefinition, type LookName, type OrnamentDefinition, type PlateDefinition, type Position, type RotatorDefinition, type SliderDefinition, type StageDefinition, type TileDefinition, type WaterfallDefinition} from "../stage";
 
 // 5단계 이후의 맵은 격자 좌표로 배치하고, 연결·문·사다리·착시 시점은 실제 기하에서 계산한다.
 // 손으로 적은 도킹 목록과 실제 배치가 어긋나 붙어 보이는데 못 건너거나 떨어져 있는데 건너지는 일을 막기 위해서다.
@@ -41,7 +41,10 @@ export interface Room{
   slider(id:string, base:Grid, axis:Heading|"up", stops:readonly number[], initialStop:number, group?:"near"|"far"):void;
   ladder(upper:string, lower:string):void;
   seam(a:string, b:string, direction:Heading, setting?:Readonly<Record<string, number>>):void;
-  stage(start:string, goal:string, camera:{focus:Grid; initialYaw:number; viewWidth:number; viewHeight:number}):StageDefinition;
+  plate(tile:string, ...hidden:readonly string[]):void;
+  fall(tile:string, side:Heading):void;
+  ornament(kind:OrnamentDefinition["kind"], at:string|Grid):void;
+  stage(start:string, goal:string, camera:{focus:Grid; initialYaw:number; viewWidth:number; viewHeight:number}, look?:LookName):StageDefinition;
 }
 
 function world([x, height, z]:Grid):Position{
@@ -70,6 +73,9 @@ export function room():Room{
   const carriers:Carrier[] = [];
   const ladderPairs:Edge[] = [];
   const seams:Seam[] = [];
+  const plates:PlateDefinition[] = [];
+  const waterfalls:WaterfallDefinition[] = [];
+  const ornaments:OrnamentDefinition[] = [];
 
   function find(id:string):TileDefinition{
     const tile = tiles.find((candidate):boolean => candidate.id === id);
@@ -106,7 +112,27 @@ export function room():Room{
     seams.push({a, b, direction, setting});
   }
 
-  function stage(start:string, goal:string, camera:{focus:Grid; initialYaw:number; viewWidth:number; viewHeight:number}):StageDefinition{
+  // hidden에는 회랑 id(중심 칸을 뺀 팔이 숨는다), 회랑 중심 칸 id(`a-hub`: 받침 기둥까지 회랑 전체가 숨는다),
+  // 운반 발판 id, 고정 발판 id를 줄 수 있다. 여러 칸을 함께 숨기면 새 땅이 통째로 솟아오른다.
+  function plate(tile:string, ...hidden:readonly string[]):void{
+    plates.push({tile, reveals: hidden.flatMap((id):string[] => {
+      const spin = wheels.find((candidate):boolean => candidate.id === id);
+      if(spin) return spin.tiles.slice(1);
+      const whole = wheels.find((candidate):boolean => candidate.tiles[0] === id);
+      return whole ? [...whole.tiles] : [find(id).id];
+    })});
+  }
+
+  // 장식: 발판 옆면 폭포, 말뚝·망원경. 길 연결과 무관하다.
+  function fall(tile:string, side:Heading):void{
+    waterfalls.push({tile: find(tile).id, direction: [vectors[side][0], 0, vectors[side][2]]});
+  }
+
+  function ornament(kind:OrnamentDefinition["kind"], at:string|Grid):void{
+    ornaments.push(typeof at === "string" ? {kind, tile: find(at).id} : {kind, position: world(at)});
+  }
+
+  function stage(start:string, goal:string, camera:{focus:Grid; initialYaw:number; viewWidth:number; viewHeight:number}, look?:LookName):StageDefinition{
     const wheelOf = (id:string):Wheel|undefined => wheels.find(({tiles: members}):boolean => members.includes(id));
     const carrierOf = (id:string):Carrier|undefined => carriers.find((carrier):boolean => carrier.id === id);
     const physicalEdges:Edge[] = [];
@@ -239,12 +265,18 @@ export function room():Room{
       };
     });
 
+    for(const {tile, reveals} of plates){
+      if(owner(tile)) throw new Error(`누름판 ${tile}: 고정 발판이어야 함`);
+      // 문은 숨길 수 있다(안3: 문이 있는 구역이 통째로 솟아오름).
+      if(reveals.includes(tile) || reveals.includes(start)) throw new Error(`누름판 ${tile}: 출발과 누름판 자신은 숨길 수 없음`);
+    }
+
     const approach = physicalEdges.filter((edge):boolean => edge.includes(goal)).map(([a, b]):string => a === goal ? b : a);
     if(approach.length !== 1 || owner(goal)) throw new Error(`문 ${goal}: 고정 발판 하나에서만 들어와야 함`);
     const door = find(goal).position;
     const front = find(approach[0]).position;
-    return {...partial, illusionLinks, goalYaw: Math.atan2(front[0] - door[0], front[2] - door[2])};
+    return {...partial, look, waterfalls, ornaments, illusionLinks, plates, goalYaw: Math.atan2(front[0] - door[0], front[2] - door[2])};
   }
 
-  return {path, wheel, slider, ladder, seam, stage};
+  return {path, wheel, slider, ladder, seam, plate, fall, ornament, stage};
 }

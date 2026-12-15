@@ -8,7 +8,7 @@ import {levels, playableCount, type Level} from "./levels";
 import {showSelection} from "./selection";
 import {toggleFullscreen} from "./fullscreen";
 import {createSettings} from "./settings";
-import {getTilePosition, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition, type StageDefinition} from "./stage";
+import {cameraFocus, cameraZoom, darkLooks, getTilePosition, hiddenTiles, rotatorYaw, TILE_SIZE, type IllusionLink, type RotatorDefinition, type SliderDefinition, type StageDefinition} from "./stage";
 import {Walker} from "./walk";
 import {createHud, tutorialSteps, type ClearStats, type ScreenPoint, type TutorialCue} from "./tutorial";
 import "./style.css";
@@ -20,7 +20,7 @@ const hud = createHud(document.querySelector<HTMLCanvasElement>("#hud")!);
 const volumePreference = "foldline.volume.v1";
 const tutorialCompletion = "foldline.tutorial.v1";
 const unlockedPreference = "foldline.unlocked.v2";
-const roomPreference = "foldline.room.v2.";
+const roomPreference = "foldline.room.v6.";
 const speedPreference = "foldline.speed.v1";
 const audio = createAudio();
 let fastWalk = readPreference(speedPreference) === "2";
@@ -86,7 +86,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
   const tutorial = level.id === "tutorial";
   const stageName = level.name;
   const roomProgress = level.rooms ? `구역 ${room + 1} / ${level.rooms.length}` : undefined;
-  const {scene, surfaces, rotatorHandles, setFeedback, setOccupied, setSliderOffset, setRotatorAngle, update, exit} = createStageScene(stage);
+  const {scene, surfaces, rotatorHandles, setFeedback, setOccupied, setSliderOffset, setRotatorAngle, setPlate, update, exit} = createStageScene(stage);
   const character = createCharacter();
   const listeners = new AbortController();
   const options = {signal: listeners.signal};
@@ -102,6 +102,8 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
   if(roomProgress) canvas.dataset.room = String(room + 1);
   else delete canvas.dataset.room;
   viewport.parentElement!.dataset.theme = level.theme;
+  if(stage.look) viewport.parentElement!.dataset.look = stage.look;
+  else delete viewport.parentElement!.dataset.look;
   canvas.setAttribute("aria-describedby", "keyboard-help");
   viewport.append(canvas);
   renderer.setClearColor(0, 0);
@@ -111,6 +113,8 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
 
   const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
   const focus = new Vector3(...stage.camera.focus);
+  // 누름판으로 땅이 드러나면 회전 중심이 드러난 부분의 중심으로 부드럽게 옮겨 간다.
+  const mapFocus = new Vector3(...stage.camera.focus);
   const raycaster = new Raycaster();
   const pointer = new Vector2();
   const walker = new Walker(stage);
@@ -172,6 +176,16 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
   let walks = carried.walks;
   let clearTime = 0;
   const settledOffsets = new Map<string, number>();
+  // 누름판이 밟히기 전까지 숨어 있는 타일. 숨은 타일로는 길이 이어지지 않고, 숨은 장치는 조작할 수 없다.
+  const hidden = hiddenTiles(stage);
+  mapFocus.set(...cameraFocus(stage, hidden));
+  focus.copy(mapFocus);
+  // 드러난 범위에 맞춘 확대 배율. 땅이 솟으면 구역 전체가 들어가도록 부드럽게 물러난다.
+  let targetZoom = cameraZoom(stage, hidden);
+  let zoom = targetZoom;
+  camera.zoom = zoom;
+  const pressedPlates = new Set<string>();
+  const dormant = (rotator:RotatorDefinition):boolean => rotator.tiles.some((tile):boolean => hidden.has(tile));
   let step = 0;
   let cueStarted = 0;
   const stageStarted = performance.now();
@@ -212,7 +226,9 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     if(x < bounds.left || y < bounds.top || x > bounds.right || y > bounds.bottom) return null;
     pointer.set(2 * (x - bounds.left) / bounds.width - 1, 1 - 2 * (y - bounds.top) / bounds.height);
     raycaster.setFromCamera(pointer, camera);
-    return (raycaster.intersectObjects(surfaces, false)[0]?.object.userData.tileId as string|undefined) ?? null;
+    // 감춘 물체도 광선에는 맞으므로 숨은 타일은 고르지 않는다.
+    const id = raycaster.intersectObjects(surfaces, false).find(({object}):boolean => !hidden.has(object.userData.tileId))?.object.userData.tileId as string|undefined;
+    return id ?? null;
   }
 
   function slideTarget():SlideControl|undefined{
@@ -312,7 +328,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
   }
 
   function nudge(axis:SlideAxis, direction:number):void{
-    const control = tutorial ? slideTarget() : [...sliderControls.values()].filter(({axis: candidate}):boolean => candidate === axis)
+    const control = tutorial ? slideTarget() : [...sliderControls.values()].filter(({axis: candidate, slider}):boolean => candidate === axis && !hidden.has(slider.tile))
       .sort((a, b):number => new Vector3(...getTilePosition(stage, a.slider.tile, offsets)).distanceToSquared(walker.position) -
         new Vector3(...getTilePosition(stage, b.slider.tile, offsets)).distanceToSquared(walker.position))[0];
     if(!control || control.axis !== axis || grabbed || walker.walking || complete) return;
@@ -352,12 +368,15 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     const rect = canvas.getBoundingClientRect();
     pointer.set(2 * (x - rect.left) / rect.width - 1, 1 - 2 * (y - rect.top) / rect.height);
     raycaster.setFromCamera(pointer, camera);
-    const id = raycaster.intersectObjects(rotatorHandles, false)[0]?.object.userData.rotatorId;
+    const id = raycaster.intersectObjects(rotatorHandles, false).find(({object}):boolean => {
+      const rotator = rotators.find(({id: candidate}):boolean => candidate === object.userData.rotatorId);
+      return !!rotator && !dormant(rotator);
+    })?.object.userData.rotatorId;
     return rotators.find((rotator):boolean => rotator.id === id);
   }
 
   function rotateObject(rotator:RotatorDefinition):void{
-    if(tutorial || isBusy() || complete) return;
+    if(tutorial || isBusy() || complete || dormant(rotator)) return;
     if(rotator.tiles.includes(walker.tile)){
       // 화면에는 좁아진 다이얼로 이미 보이므로 글을 띄우지 않고, 화면 낭독기에만 이유를 알린다.
       announcement.textContent = "회랑에서 내린 뒤 돌릴 수 있어요.";
@@ -470,9 +489,14 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     settledOffsets.clear();
     interactions = carried.interactions;
     walks = carried.walks;
-    camera.zoom = 1;
+    for(const tile of pressedPlates) setPlate(tile, false, true);
+    pressedPlates.clear();
+    for(const tile of hiddenTiles(stage)) hidden.add(tile);
+    mapFocus.set(...cameraFocus(stage, hidden));
+    focus.copy(mapFocus);
+    zoom = targetZoom = cameraZoom(stage, hidden);
+    camera.zoom = zoom;
     camera.updateProjectionMatrix();
-    focus.set(...stage.camera.focus);
     occupiedRotator = rotators.find(({tiles}):boolean => tiles.includes(walker.standing))?.id;
     character.root.visible = true;
     for(const rotator of rotators){
@@ -490,7 +514,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
   }
 
   function routeTo(tile:string, links:readonly IllusionLink[] = connected):string[]|null{
-    return findRoute(stage, walker.tile, tile, links, offsets);
+    return findRoute(stage, walker.tile, tile, links, offsets, hidden);
   }
 
   function goToNextTarget():void{
@@ -633,8 +657,15 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     if(!isBusy() && !complete){
       if(!grabbed){
         yaw = reducedMotion.matches ? targetYaw : MathUtils.damp(yaw, targetYaw, 16, delta);
+        if(reducedMotion.matches) focus.copy(mapFocus);
+        else focus.lerp(mapFocus, 1 - Math.exp(-2.4 * delta));
         if(Math.abs(yaw - targetYaw) < 0.0001) yaw = targetYaw;
         frameCamera();
+      }
+      if(exitTime === undefined && zoom !== targetZoom){
+        zoom = reducedMotion.matches || Math.abs(zoom - targetZoom) < 0.0005 ? targetZoom : MathUtils.damp(zoom, targetZoom, 2.4, delta);
+        camera.zoom = zoom;
+        camera.updateProjectionMatrix();
       }
       moveSliders(delta);
       moveRotators(delta);
@@ -642,7 +673,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
 
     nearness.clear();
     connected = stage.illusionLinks.filter((link):boolean => {
-      if(!canProjectIllusion(stage, link, offsets)) return false;
+      if(hidden.has(link.a) || hidden.has(link.b) || !canProjectIllusion(stage, link, offsets)) return false;
       const alignment = getIllusionAlignment(getShiftedIllusionLink(stage, link, offsets), camera, width, height);
       nearness.set(link, alignment.progress);
       return alignment.connected;
@@ -650,6 +681,17 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     updateConnectionAudio();
     const pace = fastWalk && exitTime === undefined ? 2 : 1;
     if(exitTime === undefined && walker.advance(delta * pace, connected, offsets) === "blocked") announce("길이 다시 벌어졌어요. 발판을 맞춘 뒤 다시 눌러 보세요.");
+    // 누름판은 칸 경계를 넘는 순간 눌린다. 지나가기만 해도 작동하며, 드러난 장치는 다시하기 전까지 남는다.
+    const plate = stage.plates?.find(({tile}):boolean => tile === walker.standing);
+    if(plate && !pressedPlates.has(plate.tile)){
+      pressedPlates.add(plate.tile);
+      for(const tile of plate.reveals) hidden.delete(tile);
+      mapFocus.set(...cameraFocus(stage, hidden));
+      targetZoom = cameraZoom(stage, hidden);
+      setPlate(plate.tile, true, reducedMotion.matches);
+      audio.effect("reveal");
+      announcement.textContent = "누름판이 눌려 숨어 있던 장치가 솟아올랐어요.";
+    }
     if(!walker.walking && walker.tile === stage.goal && exitTime === undefined){
       exitTime = 0;
       exitHeading = walker.heading;
@@ -669,8 +711,8 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
       const settle = MathUtils.smoothstep(exitTime, holdDoor + enterDuration, holdDoor + enterDuration + settleDuration);
       const closeUp = reducedMotion.matches ? 0 : MathUtils.smoothstep(exitTime, 0, holdDoor) - settle;
       yaw = targetYaw = MathUtils.lerp(yaw, exitCameraFrom, settle);
-      focus.set(...stage.camera.focus).lerp(exit.start, 0.7 * closeUp);
-      camera.zoom = 1 + 0.75 * closeUp;
+      focus.copy(mapFocus).lerp(exit.start, 0.7 * closeUp);
+      camera.zoom = zoom * (1 + 0.75 * closeUp);
       camera.updateProjectionMatrix();
       frameCamera();
       exitPosition.lerpVectors(exit.start, exit.end, MathUtils.smoothstep(exitTime, holdDoor, holdDoor + enterDuration));
@@ -702,7 +744,7 @@ function play(renderer:WebGLRenderer, level:Level, room:number, onSelect:()=>voi
     hud.draw({cue, complete: complete && !onRoomExit, message: message.textContent, time: now - cueStarted, reducedMotion: reducedMotion.matches,
       stageName, roomProgress, resetDisabled: tutorial || isBusy(), nextLevel: !!onNext, stats: complete ? {time: clearTime, interactions, walks} : undefined,
       levelNumber: tutorial ? undefined : levels.indexOf(level), levelTitle: level.title, entryTime: now - stageStarted, levelsEnabled: true,
-      fastWalk, cancelDisabled: !walker.walking || exitTime !== undefined});
+      fastWalk, cancelDisabled: !walker.walking || exitTime !== undefined, dark: !!stage.look && darkLooks.has(stage.look)});
 
     setFeedback(hovered, walker.route, connected, grabbed?.control.slider.tile ?? null, nearness);
     setOccupied(walker.standing, reducedMotion.matches);
@@ -815,6 +857,7 @@ if(renderer){
     delete renderer!.domElement.dataset.room;
     viewport.append(renderer!.domElement);
     viewport.parentElement!.dataset.theme = "selection";
+    delete viewport.parentElement!.dataset.look;
     const unlocked = Number(readPreference(unlockedPreference)) || 0;
     // 구역 기록이 범위를 벗어나면 loadLevel과 같이 1구역으로 본다.
     const rooms = levels.map(({id, rooms: list}):number => {

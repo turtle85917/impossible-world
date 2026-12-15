@@ -74,11 +74,12 @@ export function areEndpointsDocked(stage:StageDefinition, from:string, to:string
   });
 }
 
-export function findRoute(stage:StageDefinition, from:string, to:string, activeLinks:readonly IllusionLink[], offsets:ReadonlyMap<string, number>):string[]|null{
+export function findRoute(stage:StageDefinition, from:string, to:string, activeLinks:readonly IllusionLink[], offsets:ReadonlyMap<string, number>, hidden:ReadonlySet<string> = new Set()):string[]|null{
   const neighbors = new Map<string, string[]>(stage.tiles.map(({id}):[string, string[]] => [id, []]));
   if(!neighbors.has(from) || !neighbors.has(to)) return null;
 
   const connect = (a:string, b:string):void => {
+    if(hidden.has(a) || hidden.has(b)) return;
     neighbors.get(a)?.push(b);
     neighbors.get(b)?.push(a);
   };

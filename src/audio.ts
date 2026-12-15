@@ -1,6 +1,6 @@
 import type {LevelTheme} from "./levels";
 
-type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete"|"tutorial"|"door"|"select"|"button"|"locked"|"dialClose"|"dialOpen";
+type AudioEffect = "pick"|"step"|"climb"|"dock"|"connect"|"complete"|"tutorial"|"door"|"select"|"button"|"locked"|"dialClose"|"dialOpen"|"reveal";
 export interface AudioVolumes{master:number; bgm:number; sfx:number;}
 export type MusicTheme = "selection"|LevelTheme;
 type SoundNote = readonly [midi:number, duration:number, volume:number, delay?:number, waveform?:OscillatorType];
@@ -23,6 +23,8 @@ const effects:Record<AudioEffect, readonly SoundNote[]> = {
   // 회랑에 올라서면 다이얼이 조여 드는 낮은 두 음, 내려서면 풀려나는 오르는 두 음.
   dialClose: [[62, 0.09, 0.03, 0, "triangle"], [55, 0.16, 0.028, 0.06, "triangle"]],
   dialOpen: [[55, 0.09, 0.026, 0, "triangle"], [62, 0.18, 0.026, 0.06, "triangle"]],
+  // 누름판: 눌리는 소리 뒤에 낮은 울림이 차오르며 솟아오른다.
+  reveal: [[45, 0.12, 0.05, 0, "triangle"], [38, 1.0, 0.05, 0.08, "sine"], [57, 0.5, 0.022, 0.55, "sine"], [64, 0.55, 0.02, 0.78, "sine"], [69, 0.7, 0.018, 1.0, "sine"]],
   step: [[46, 0.085, 0.022, 0, "triangle"]],
   climb: [[53, 0.12, 0.028, 0, "triangle"], [63, 0.09, 0.014, 0.018]],
   dock: [[57, 0.21, 0.068, 0, "triangle"], [69, 0.24, 0.026, 0.035]],
